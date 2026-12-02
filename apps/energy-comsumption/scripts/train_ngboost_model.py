@@ -21,6 +21,14 @@ from sklearn.model_selection import train_test_split
 prepared_metadata_df = load_and_prepare_metadata(PATH_TO_METADATA.resolve())
 
 # %%
+sns.histplot(
+    prepared_metadata_df,
+    x=TARGET_COLUMN_NAME,
+    bins=30,
+)
+plt.show()
+
+# %%
 # Investigate distribution of data
 plot_df = prepared_metadata_df.assign(
     temperature_band=pd.cut(
