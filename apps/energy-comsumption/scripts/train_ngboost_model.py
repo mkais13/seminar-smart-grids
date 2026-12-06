@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import scipy.stats as stats
 import seaborn as sns
-from energy_consumption.metadata import (
+from energy_consumption.datasets import (
     PATH_TO_METADATA,
     ROAD_TIME_COLUMN_NAME,
     TARGET_COLUMN_NAME,
@@ -168,6 +168,11 @@ def coverage_error_90(estimator, X, y_true, target_cov=0.90):
     return abs(actual_cov - target_cov)
 
 
+def negative_95_pinball(estimator, features, targets):
+    upper = estimator.pred_dist(features).dist.ppf(0.95)
+    return -mean_pinball_loss(targets, upper, alpha=0.95)
+
+
 param_grid = {
     "Dist": [Normal, LogNormal, Laplace],
     "Score": [LogScore, CRPScore],
@@ -189,7 +194,7 @@ search = HalvingRandomSearchCV(
     estimator=ngb,
     param_distributions=param_grid,
     # n_iter=20,
-    scoring=coverage_error_90,
+    # scoring=negative_95_pinball,
     n_jobs=-1,
     random_state=42,
     error_score="raise",
@@ -241,9 +246,6 @@ print(pd.DataFrame(comparison).set_index("Distribution").round(3).to_string())
 
 
 # %%
-def negative_95_pinball(estimator, features, targets):
-    upper = estimator.pred_dist(features).dist.ppf(0.95)
-    return -mean_pinball_loss(targets, upper, alpha=0.95)
 
 
 # A larger score means shuffling the feature worsens the upper-quantile prediction.

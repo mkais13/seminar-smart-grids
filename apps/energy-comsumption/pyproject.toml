@@ -22,6 +22,9 @@ authors = [
   {name = "Stefan Hahnke"},
 ]
 
+[project.scripts]
+energy-consumption-compare = "energy_consumption.main:main"
+
 
 [tool.uv.build-backend]
 module-name = "energy_consumption"

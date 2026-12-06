@@ -3,7 +3,8 @@
 # %%
 import matplotlib.pyplot as plt
 import numpy as np
-from energy_consumption.metadata import (
+import pandas as pd
+from energy_consumption.datasets import (
     PATH_TO_METADATA,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,
@@ -11,6 +12,7 @@ from energy_consumption.metadata import (
 )
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.experimental import enable_halving_search_cv
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (
     make_scorer,
     mean_absolute_error,
@@ -178,6 +180,37 @@ for upper_alpha in upper_alphas:
         targets_test, quantile_predictions_opt[upper_alpha]
     )
 print(quantile_metrics_opt)
+
+
+# %%
+# A larger score means shuffling the feature worsens the quantile prediction.
+def negative_pinball_scorer(alpha):
+    def scorer(estimator, features, targets):
+        return -mean_pinball_loss(targets, estimator.predict(features), alpha=alpha)
+
+    return scorer
+
+
+importance = {}
+for upper_alpha, fitted_model in quantile_models_opt.items():
+    result = permutation_importance(
+        fitted_model,
+        features_test,
+        targets_test,
+        scoring=negative_pinball_scorer(upper_alpha),
+        n_repeats=10,
+        random_state=42,
+    )
+    importance[f"{upper_alpha:.0%} quantile"] = result.importances_mean
+
+print("Quantile permutation importance (increase in pinball loss, kWh):")
+print(
+    pd.DataFrame(importance, index=features_test.columns)
+    .sort_values("95% quantile", ascending=False)
+    .round(3)
+    .to_string()
+)
+
 # %%
 order = np.argsort(targets_test.to_numpy())
 x_sorted = targets_test.to_numpy()[order]

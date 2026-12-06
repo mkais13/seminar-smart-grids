@@ -2,11 +2,13 @@
   "version": "0.2.0",
   
   "configurations": [
+
     {
-      "name": "energy_consumption.main",
+      "name": "Compare energy models (95% coverage)",
       "type": "debugpy",
       "request": "launch",
       "module": "energy_consumption.main",
+      "args": ["--coverage-probability", "0.95"],
       "python": "${workspaceFolder}/apps/energy-comsumption/.energy-comsumption-venv/bin/python",
       "cwd": "${workspaceFolder}/apps/energy-comsumption"
     }

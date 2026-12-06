@@ -37,8 +37,8 @@ example_df.plot(x="time", y="electric_powerDemand")
 example_df.plot(x="time", y="temperature_ambient")
 # %%
 # Check Metadata and its features against energyConsumption
-metadata_df = energy_consumption.metadata.load_and_prepare_metadata(
-    energy_consumption.metadata.PATH_TO_METADATA.resolve()
+metadata_df = energy_consumption.datasets.load_and_prepare_metadata(
+    energy_consumption.datasets.PATH_TO_METADATA.resolve()
 )
 metadata_df.sort_values(by="roadTime").plot(x="roadTime", y="energyConsumption")
 
