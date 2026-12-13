@@ -27,6 +27,26 @@ Trotz dieser Einschränkung wurde der ZTBus Datensatz gewählt, da er umfangreic
 
 
     
+Die Verteilung des Energieverbrauchs pro Fahrt in Abbildung~\ref{fig:energy-consumption-distribution} umfasst 1\,409 Fahrten. Der Median liegt bei 206{,}6\,kWh, der Mittelwert mit 237{,}9\,kWh deutlich darüber. Neben einer Häufung im niedrigen Verbrauchsbereich ist eine weitere bei höheren Verbräuchen sichtbar. Der Mittelwert allein bildet diese Streuung somit nur begrenzt ab.
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=0.9\linewidth]{figures/energy-consumption-distribution.pdf}
+	\caption{Verteilung des Energieverbrauchs pro Fahrt im Datensatz. Die Linien markieren Median und Mittelwert.}
+	\label{fig:energy-consumption-distribution}
+\end{figure}
+
+Abbildung~\ref{fig:energy-consumption-by-conditions} zeigt die Verteilungen nach Betriebsbedingungen. Bei größeren Distanzen und längeren Fahrtdauern verschieben sich die Verbräuche deutlich nach oben. Die Gruppen nach Temperatur und Passagierzahl überlappen dagegen stark und zeigen keinen ähnlich klaren Verlauf.
+
+\begin{figure}[p]
+	\centering
+	\includegraphics[width=\linewidth]{figures/energy-consumption-by-conditions.pdf}
+	\caption{Energieverbrauch pro Fahrt nach Umgebungstemperatur, Fahrtdistanz, Passagierzahl und Fahrtdauer. Die Temperatur ist in drei feste Klassen eingeteilt. Distanz, Passagierzahl und Fahrtdauer sind jeweils in drei Quantilgruppen unterteilt.}
+	\label{fig:energy-consumption-by-conditions}
+\end{figure}
+
+\clearpage
+
 \section{Prognosemodell}
 
 Um den Energieverbrauch eines Busses unter bestimmten Bedingungen an jedem Tag im Jahr vorraussagen zu können, wird ein Großteil des Datensatzes genutzt, um zwei verschiedene Machine Learning Modelle zu trainieren. Hierbei muss ein wichtiger Gesichtspunkt berücksichtigt werden: die meisten weit verbreiteten Ansätze zur Vorraussage solcher Werte aus Daten prognostizieren einen Mittelwert. Im Anwendungsfall der Batterieladung von Elektrobussen birgt dies jedoch ein asymmetrisches Risiko. Wenn der vorraussagte Energieverbrauch unter dem tatsächlichen Energieverbrauch liegt, der Bus jedoch basierend auf dieser Vorraussage geladen wurde, kann der Bus im schlimmsten Fall seine Fahrt nicht beenden, was große Kosten und Verzögerungen im Fahrplan mit sich zieht. Daher ist hier eine Vorraussage des Mittelwerts nicht angemessen. Stattdessen wird im Folgenden eine Prognose immer in Abhängigkeit einer Überdeckungswahrscheinlichkeit $\alpha$ vorrausgesagt. Sei $E$ der Energieverbrauch pro Fahrt und $X$ der Vektor der verfügbaren Betriebsmerkmale. Für eine gegebene Überdeckungswahrscheinlichkeit $\alpha \in (0,1)$ schätzt das Prognosemodell die bedingte Quantilfunktion
@@ -38,10 +58,10 @@ Um den Energieverbrauch eines Busses unter bestimmten Bedingungen an jedem Tag i
 
 wobei $\hat{F}({E\mid X})$ die geschätzte bedingte kumulative Verteilungsfunktion des Energieverbrauchs in Abhängigkeit von $X$ bezeichnet. Somit beschreibt $\hat{E}_{\alpha}(X)$ den Energiebedarf, der mit einer Wahrscheinlichkeit von mindestens $\alpha$ ausreicht, um den tatsächlichen Energieverbrauch zu decken, gegeben die verfügbaren Merkmale. \\
 
-Um diese Gegebenheiten bestmöglich zu erfüllen, wurden zwei verschiedene Ansätze geprüft, um den bedingten Energiebedarf $\hat{E}_{\alpha}(X)$ zu prognostizieren. Zum Einen werden Quantilregressionsmodelle trainiert, bei denen während des Trainings ein bestimmtes $\alpha$ festgelegt wird, um den prognostizierten Wert $\hat{E}$ anzupassen. Zum Anderen wurde ein NGBoost \cite{duan2020ngboostnaturalgradientboosting} Modell zur Probabilistischen Prognose trainiert, was die Parameter der bedingten kumulative Verteilungsfunktion des Energieverbrauchs $\hat{F}({E\mid X})$ direkt lernt. Beide Ansätze basieren auf Ensemble Methoden, konkret auf Gradient Boosting Trees \cite{friedman2001greedy}.
+Um diese Gegebenheiten bestmöglich zu erfüllen, werden zwei verschiedene Ansätze geprüft, um den bedingten Energiebedarf $\hat{E}_{\alpha}(X)$ zu prognostizieren. Zum Einen werden Quantilregressionsmodelle trainiert, bei denen während des Trainings ein bestimmtes $\alpha$ festgelegt wird, um den prognostizierten Wert $\hat{E}$ anzupassen. Zum Anderen wurde ein NGBoost \cite{duan2020ngboostnaturalgradientboosting} Modell zur Probabilistischen Prognose trainiert, was die Parameter der bedingten kumulative Verteilungsfunktion des Energieverbrauchs $\hat{F}({E\mid X})$ direkt lernt. Beide Ansätze basieren auf Ensemble Methoden, konkret auf Gradient Boosting Trees \cite{friedman2001greedy}.
 
 \subsection{Quantilregression}
-Für die direkte Schätzung eines bedingten Quantils wird ein HistGradientBoostingRegressor mit Quantilverlustfunktion verwendet \cite{NIPS2017_6449f44a}. Im Unterschied zur üblichen Regression auf den Erwartungswert wird das Modell auf eine vorgegebene Überdeckungswahrscheinlichkeit $\alpha$ trainiert. Für jede Beobachtung $i$ liefert es damit eine Schätzung $\hat{q}_{\alpha}(X_i)$ des bedingten $\alpha$-Quantils des Energieverbrauchs. Für einen beobachteten Energieverbrauch $y$ und die Quantilprognose $\hat{q}$ wird der Pinball-Loss definiert als
+Für die direkte Schätzung eines bedingten Quantils wird ein HistGradientBoostingRegressor mit Quantil-Loss-Funktion verwendet \cite{NIPS2017_6449f44a}. Im Unterschied zur üblichen Regression auf den Erwartungswert wird das Modell auf eine vorgegebene Überdeckungswahrscheinlichkeit $\alpha$ trainiert. Für jede Beobachtung $i$ liefert es damit eine Schätzung $\hat{q}_{\alpha}(X_i)$ des bedingten $\alpha$-Quantils des Energieverbrauchs. Für einen beobachteten Energieverbrauch $y$ und die Quantilprognose $\hat{q}$ wird der Pinball-Loss definiert als
 \begin{equation}
 	L_{\alpha}(y,\hat{q}) =
 	\begin{cases}
@@ -60,61 +80,66 @@ Ein Vorteil der direkten Quantilregression ist, dass keine vollständige paramet
 Als probabilistischer Ansatz wird Natural Gradient Boosting (NGBoost) \cite{duan2020ngboostnaturalgradientboosting} verwendet. Anders als die direkte Quantilregression schätzt NGBoost die Parameter einer bedingten Verteilung des Zielwerts. Aus dieser Verteilung kann anschließend für jedes gewünschte $\alpha$-Niveau das Quantil bestimmt werden. Damit kann ein einzelnes angepasstes Modell Prognosen für unterschiedliche Risikolevel liefern.
 
 
-Die Implementierung vergleicht Normal-, Lognormal- und Laplace-Verteilungen. Zusätzlich werden verschiedene Scoring-Regeln (Logarithmic Score und CRPS), Lernraten, Anzahl der Boosting-Schritte, Teilstichprobenanteile sowie Entscheidungsbaum-Basislerner in die zufällige Hyperparametersuche einbezogen. 
-% TODO: Begriff "Verlust" ist arsch
-Bei NGBoost legt die Scoring-Regel fest, nach welchem Verteilungsverlust das jeweilige Modell während des Trainings angepasst wird. Unabhängig davon werden alle Kandidaten anhand ihres Kreuzvalidierungs-Pinball-Losses beim angegebenen $\alpha$ verglichen. Ausgewählt wird der Kandidat mit dem niedrigsten mittleren Validierungsverlust. So wird NGBoosts Anpassung der gesamten Verteilung von der Auswahl des für die Ziel-Quantile geeignetsten Modells unterschieden.
+Die Implementierung vergleicht Normal-, Lognormal- und Laplace-Verteilungen. In die zufällige Hyperparametersuche gehen außerdem die Scoring-Regel (Logarithmic Score oder CRPS), Lernrate, Anzahl der Boosting-Schritte, Teilstichprobenanteil und Basislerner ein. Die Scoring-Regel bestimmt, nach welchem Verteilungs-Loss NGBoost trainiert wird. Die Kandidaten werden unabhängig davon anhand des mittleren Pinball-Losses in der zeitlich vorwärts gerichteten Kreuzvalidierung bei $\alpha=0{,}95$ ausgewählt. Im hier ausgewerteten Lauf wählte dieses Verfahren die Lognormalverteilung mit CRPS.
 
-Auch für NGBoost wird derselbe chronologische Trainings-/Holdout-Split verwendet. Auf dem Trainingsanteil erfolgt dieselbe fünffache, zeitlich vorwärts gerichtete Kreuzvalidierung wie bei der Quantilregression. Auf dem späteren Holdout wird die beobachtete Überdeckung berechnet und mit dem nominellen Quantilniveau verglichen.
+Die Plots dienen zur Einordnung, nicht zur direkten Auswahl der bedingten Verteilung. Die Randverteilung in Abbildung~\ref{fig:energy-consumption-distribution} ist mehrgipflig. Auch nach Logarithmierung bleibt die Verteilung mehrgipflig und weicht im Normal-Q-Q-Diagramm deutlich von einer Normalverteilung ab (Abbildung~\ref{fig:log-energy-distribution-diagnostics}). Das spricht gegen eine einfache Lognormalverteilung der Gesamtstichprobe, schließt eine Lognormalverteilung bedingt auf die Merkmale $X$ jedoch nicht aus. Die in Abbildung~\ref{fig:energy-consumption-by-conditions} sichtbaren Verschiebungen nach Distanz und Fahrtdauer können auf unterschiedliche Betriebsprofile hinweisen, deren Mischung die mehrgipflige Randverteilung mitprägt. Die Familienwahl bleibt deshalb eine empirische Modellentscheidung und kein Nachweis der tatsächlichen bedingten Verteilung.
 
-Der probabilistische Ansatz vermeidet, für jedes Risikolevel ein eigenes Modell trainieren zu müssen. Zudem liefert er eine gesamte bedingte Verteilung und nicht nur einen einzelnen Prognosewert. Seine Aussagekraft hängt jedoch von der Wahl der Verteilungsfamilie ab.
-%TODO: bimodalität wurde vorher noch nicht erwähnt
-Eine bimodale Randverteilung des Energieverbrauchs widerlegt für sich genommen keine unimodale bedingte Verteilung: Die beobachtete Mehrgipfligkeit kann beispielsweise durch unterschiedliche Routen oder Betriebsbedingungen entstehen, die in den Merkmalen abgebildet werden. Die Eignung der gewählten Verteilungsfamilien für die betrachtete Quantilprognose wird anhand des Pinball-Losses und der beobachteten Überdeckung auf dem Testanteil beurteilt. Eine explizite Mischverteilung wird in dieser Implementierung nicht untersucht.
+NGBoost schätzt die Parameter einer bedingten Verteilung und kann daraus Quantile für verschiedene Risikoniveaus ableiten. Die gewählte Verteilungsfamilie begrenzt dabei die mögliche Form dieser Verteilung. Eine Mischverteilung wird in dieser Implementierung nicht untersucht.
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=0.9\linewidth]{figures/log-energy-distribution-diagnostics.pdf}
+	\caption{Histogramm des logarithmierten Energieverbrauchs pro Fahrt (links) und Normal-Q-Q-Diagramm der logarithmierten Werte (rechts).}
+	\label{fig:log-energy-distribution-diagnostics}
+\end{figure}
+
+Auch für NGBoost wird derselbe chronologische Trainings-/Holdout-Split verwendet. Auf dem Trainingsanteil erfolgt dieselbe fünffache, zeitlich vorwärts gerichtete Kreuzvalidierung wie bei der Quantilregression. Der Holdout bleibt bis zur abschließenden Bewertung unberührt.
 
 \subsection{Evaluation und Vergleich der beiden Ansätze}
 
-Im folgenden Vergleich wird eine Überdeckungswahrscheinlichkeit von $\alpha=0{,}95$ betrachtet. Beide Ansätze werden auf demselben chronologischen Holdout aus den späteren Fahrtagen verglichen. Die Hyperparameter werden ausschließlich anhand der fünffachen zeitlich vorwärts gerichteten Kreuzvalidierung auf den Trainingsdaten ausgewählt; der Holdout wird nicht zum Fitten oder zur Auswahl der Modellkonfiguration verwendet. Auf dem Holdout dient der Pinball-Loss als gemeinsames Maß für die Güte der vorhergesagten Quantile: Ein niedrigerer Wert bedeutet eine bessere Quantilprognose bei dem betrachteten $\alpha$. Ergänzend werden die empirische Überdeckung, ihre Abweichung vom Sollwert und der mittlere prognostizierte Quantilwert ausgewiesen. Für Prognosen $\hat{q}_{\alpha,i}$ und tatsächliche Verbräuche $y_i$ ist die empirische Überdeckung definiert als
+Verglichen werden die 95\,\%-Quantilprognosen beider Ansätze auf demselben chronologischen Holdout. Die Hyperparameter werden ausschließlich anhand einer fünffachen, zeitlich vorwärts gerichteten Kreuzvalidierung auf den Trainingsdaten ausgewählt. Der Holdout bleibt bis zur abschließenden Evaluation unberührt. Als primäre Gütemetrik dient der Pinball-Loss, für den niedrigere Werte bessere Quantilprognosen anzeigen. Ergänzend werden Überdeckung, ihre Abweichung vom Sollwert und der mittlere prognostizierte Quantilwert berichtet. Für Prognosen $\hat{q}_{\alpha,i}$ und tatsächliche Verbräuche $y_i$ ist die empirische Überdeckung definiert als
 \begin{equation}
 	\widehat{C}_{\alpha} =
 	\frac{1}{n}\sum_{i=1}^{n}
 	\mathbf{1}\!\left(y_i \leq \hat{q}_{\alpha,i}\right).
 \end{equation}
-Bei einer gut kalibrierten Quantilprognose liegt dieser Wert näherungsweise bei der nominellen Überdeckungswahrscheinlichkeit $\alpha$. Zusätzlich wird die Abweichung $\widehat{C}_{\alpha}-\alpha$ sowie der mittlere prognostizierte Quantilwert ausgewiesen. Die Überdeckung zeigt, ob das nominelle Quantilniveau empirisch erreicht wird, während der Pinball-Loss die Genauigkeit der Quantilprognosen unter Berücksichtigung der asymmetrischen Kosten zusammenfasst.
+Eine gut kalibrierte Prognose erreicht näherungsweise das nominelle Niveau $\alpha$. Der Pinball-Loss bewertet zugleich die Quantilgenauigkeit unter Berücksichtigung der asymmetrischen Fehlerkosten.
 
-Um die Vergleichbarkeit zwischen den Modellen sicherzustellen, werden die Holdout-Fahrten einmal anhand des mittleren prognostizierten Quantils beider Modelle in fünf gemeinsame, gleich große Gruppen geteilt. Für dieselben Fahrten und Gruppen werden je Modell die beobachtete Überdeckung und der mittlere Pinball-Loss berechnet. Die Unsicherheit wird mit einem nach Kalendertagen gruppierten Bootstrap geschätzt; zusätzlich wird das Intervall der gepaarten Pinball-Loss-Differenz je Gruppe bestimmt. Da die Gruppen deutlich kleiner als der gesamte Holdout sind, dient diese Auswertung als ergänzende, explorative Diagnose.
+Wir schätzen die Unsicherheit mit 2\,000 Bootstrap-Stichproben. Dafür ziehen wir Kalendertage mit Zurücklegen und übernehmen jeweils alle Fahrten eines gezogenen Tages. Aus den Stichproben berechnen wir 95\,\%-Perzentilintervalle und für den Modellvergleich die gepaarte Differenz der Pinball-Losses (NGBoost minus HistGradientBoosting). Die Modelle werden dabei nicht neu trainiert.
 
-Zusätzlich wird die empirische Überdeckung nach Bus, Linie, Monat, meteorologischer Jahreszeit, Fahrtdistanz und Umgebungstemperatur aufgeschlüsselt. Distanz und Temperatur werden jeweils in fünf holdoutbasierte Quantilgruppen eingeteilt; die übrigen Merkmale bilden natürliche Kategorien. Für jede Gruppe werden Stichprobengröße und 95\,\%-Perzentilintervall aus einem nach Kalendertagen gruppierten Bootstrap berichtet. Kleine Gruppen werden nicht zusammengefasst, sind wegen ihrer breiten Intervalle jedoch vorsichtig zu interpretieren.
-
-Zur Quantifizierung der Stichprobenunsicherheit werden 2\,000 Bootstrap-Wiederholungen auf dem Holdout durchgeführt. Dabei werden Kalendertage als Resampling-Einheit verwendet, sodass Fahrten desselben Tages gemeinsam in eine Bootstrap-Stichprobe eingehen. Aus den Wiederholungen werden 95\,\%-Perzentilintervalle für Pinball-Loss und empirische Überdeckung berechnet. Zusätzlich wird für jede Wiederholung die Differenz des Pinball-Losses zwischen NGBoost und HistGradientBoosting gebildet; das Intervall dieser gepaarten Differenz ermöglicht einen direkten Vergleich der Modelle. Das Bootstrap-Verfahren bewertet die Unsicherheit der Holdout-Metriken und beinhaltet kein erneutes Training der Modelle.
-
-Ergänzend wird die Permutationswichtigkeit der Eingangsmerkmale für beide Modelle bestimmt. Hierzu wird jeweils ein Merkmal auf dem Holdout zufällig permutiert und die dadurch verursachte Erhöhung des Pinball-Losses gemessen. Die Berechnung wird zehnmal wiederholt; größere positive Werte weisen auf einen stärkeren Beitrag des Merkmals zur Vorhersagegüte hin. Diese Analyse dient der Beschreibung der angepassten Modelle und ist nicht als kausaler Effekt der Merkmale zu interpretieren.
-
-Die Ergebnisse werden als Kennzahlentabelle, Holdout-Prognosen, Vergleichsdiagramme und Laufmanifest gespeichert. Das Manifest enthält unter anderem die verwendeten Einstellungen, die ausgewählten Hyperparameter und die numerischen Permutationswichtigkeiten. Die Modellobjekte selbst werden nicht persistiert. Durch die chronologische Aufteilung nach Kalendertagen liegen Fahrten desselben Tages nicht zugleich im Training und im Holdout. Das nach Tagen gruppierte Bootstrap berücksichtigt zusätzlich die Abhängigkeit von Fahrten innerhalb eines Holdout-Tages.
+Abbildung~\ref{fig:quantile-model-comparison} zeigt die Ergebnisse für 281 Holdout-Fahrten. NGBoost erzielt einen niedrigeren Pinball-Loss als HistGradientBoosting (2{,}32 gegenüber 2{,}68\,kWh). Die empirische Überdeckung ist bei beiden Modellen mit 90{,}7\,\% gleich und liegt unter dem Sollwert von 95\,\%. Das gepaarte 95\,\%-Bootstrapintervall der Loss-Differenz umfasst null ($-1{,}00$ bis $0{,}19\,\mathrm{kWh}$). Damit ist kein eindeutiger Leistungsvorteil belegt.
 
 \begin{figure}[tbp]
 	\centering
 	\includegraphics[width=\linewidth]{figures/quantile-model-comparison.pdf}
-	\caption{Vergleich der 95\,\%-Quantilprognosen im chronologischen Holdout. Links ist der Pinball-Loss dargestellt (niedriger ist besser), rechts die beobachtete Überdeckung; die gestrichelte Linie markiert das Sollniveau von 95\,\%. Fehlerbalken zeigen 95\,\%-Perzentilintervalle aus einem nach Kalendertagen gruppierten Bootstrap.}
+	\caption{Vergleich der 95\,\%-Quantilprognosen im chronologischen Holdout. Links ist der Pinball-Loss dargestellt (niedriger ist besser), rechts die beobachtete Überdeckung. Die gestrichelte Linie markiert das Sollniveau von 95\,\%. Fehlerbalken zeigen 95\,\%-Perzentilintervalle aus einem nach Kalendertagen gruppierten Bootstrap.}
 	\label{fig:quantile-model-comparison}
 \end{figure}
 
 \begin{figure}[tbp]
 \centering
 \includegraphics[width=\linewidth]{figures/grouped-model-diagnostics.pdf}
-\caption{Gruppierter Modellvergleich im chronologischen Holdout. Die fünf gemeinsamen Gruppen werden nach dem mittleren prognostizierten 95\,\%-Quantil beider Modelle gebildet; x-Positionen entsprechen dem mittleren Quantilwert in kWh. Links: beobachtete Überdeckung mit Sollniveau von 95\,\%. Rechts: gepaarte Pinball-Loss-Differenz $\Delta = L_{\mathrm{NGBoost}}-L_{\mathrm{HistGradientBoosting}}$; negative Werte sprechen für NGBoost, die gestrichelte Null-Linie für gleiche Verluste. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Wegen der Gruppengröße ist die Auswertung explorativ zu interpretieren.}
+\caption{Gruppierter Modellvergleich im chronologischen Holdout. Die fünf gemeinsamen Gruppen werden nach dem mittleren prognostizierten 95\,\%-Quantil beider Modelle gebildet. Die x-Positionen entsprechen dem mittleren Quantilwert in kWh. Links ist die beobachtete Überdeckung mit dem Sollniveau von 95\,\% dargestellt. Rechts ist die gepaarte Pinball-Loss-Differenz $\Delta = L_{\mathrm{NGBoost}}-L_{\mathrm{HistGradientBoosting}}$ zu sehen. Negative Werte sprechen für NGBoost. Die gestrichelte Null-Linie kennzeichnet gleiche Pinball-Loss-Werte. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Wegen der Gruppengröße ist die Auswertung explorativ zu interpretieren.}
 \label{fig:grouped-model-diagnostics}
 \end{figure}
+
+Für eine ergänzende Diagnose teilen wir die Fahrten anhand des über beide Modelle gemittelten prognostizierten Quantils in fünf gemeinsame Gruppen. Abbildung~\ref{fig:grouped-model-diagnostics} vergleicht darin Überdeckung, Pinball-Loss und die gepaarte Loss-Differenz. Die Werte schwanken zwischen den Gruppen, doch alle Intervalle der Loss-Differenz schließen null ein. Ein systematischer Unterschied zwischen den Modellen ist damit auch innerhalb dieser Gruppen nicht erkennbar. Wegen der kleineren Gruppengrößen ist die Analyse explorativ.
 
 \begin{figure}[p]
 \centering
 \includegraphics[width=\linewidth]{figures/stratified-coverage.pdf}
-\caption{Empirische Überdeckung des 95\,\%-Quantils nach Bus, Linie, Monat, Jahreszeit, Fahrtdistanz und Umgebungstemperatur im chronologischen Holdout. Distanz ist in Kilometern, Temperatur in Grad Celsius angegeben und jeweils in fünf Quantilgruppen eingeteilt. Gruppenlabels enthalten die Stichprobengröße; Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Seltene Liniengruppen weisen entsprechend breite Intervalle auf.}
+\caption{Empirische Überdeckung des 95\,\%-Quantils nach Bus, Linie, Monat, Jahreszeit, Fahrtdistanz und Umgebungstemperatur im chronologischen Holdout. Distanz ist in Kilometern, Temperatur in Grad Celsius angegeben und jeweils in fünf Quantilgruppen eingeteilt. Gruppenlabels enthalten die Stichprobengröße. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Seltene Liniengruppen weisen entsprechend breite Intervalle auf.}
 \label{fig:stratified-coverage}
 \end{figure}
+
+Zusätzlich schlüsseln wir die Überdeckung nach Bus, Linie, Monat, Jahreszeit, Distanz und Temperatur auf. Distanz und Temperatur sind dazu jeweils in fünf Quantilgruppen eingeteilt. Abbildung~\ref{fig:stratified-coverage} zeigt die Gruppengrößen und Bootstrapintervalle. Bei kalten Bedingungen ist eine deutliche Unterdeckung sichtbar: Im niedrigsten Temperaturquintil beträgt sie 75{,}4\,\% für NGBoost und 73{,}7\,\% für HistGradientBoosting. Im Winter sind es 61{,}1\,\% beziehungsweise 72{,}2\,\% (n=18). Die kleinen Stichproben erlauben jedoch keine präzise Einordnung.
+
+Für die Merkmalsanalyse permutieren wir jedes Merkmal zehnmal und messen die Änderung des Pinball-Losses. Wie Abbildung~\ref{fig:permutation-importance} zeigt, sind Fahrtdistanz und Fahrtdauer für beide Modelle am wichtigsten. Diese Permutationswichtigkeit beschreibt prädiktive Zusammenhänge und erlaubt keine kausalen Schlüsse.
 
 \begin{figure}[tbp]
 	\centering
 	\includegraphics[width=\linewidth]{figures/permutation-importance.pdf}
-	\caption{Permutationswichtigkeit der Merkmale für die 95\,\%-Quantilprognose im chronologischen Holdout. Dargestellt ist die mittlere Änderung des Pinball-Losses über zehn Permutationen je Merkmal. Positive Werte bedeuten einen höheren Testverlust nach der Permutation. Die Wichtigkeiten beschreiben prädiktive Zusammenhänge und sind nicht kausal zu interpretieren.}
+	\caption{Permutationswichtigkeit der Merkmale für die 95\,\%-Quantilprognose im chronologischen Holdout. Dargestellt ist die mittlere Änderung des Pinball-Losses über zehn Permutationen je Merkmal. Positive Werte bedeuten einen höheren Test-Loss nach der Permutation. Die Wichtigkeiten beschreiben prädiktive Zusammenhänge und sind nicht kausal zu interpretieren.}
 	\label{fig:permutation-importance}
 \end{figure}
 
