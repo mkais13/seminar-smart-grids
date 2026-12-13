@@ -82,6 +82,8 @@ Bei einer gut kalibrierten Quantilprognose liegt dieser Wert näherungsweise bei
 
 Um die Vergleichbarkeit zwischen den Modellen sicherzustellen, werden die Holdout-Fahrten einmal anhand des mittleren prognostizierten Quantils beider Modelle in fünf gemeinsame, gleich große Gruppen geteilt. Für dieselben Fahrten und Gruppen werden je Modell die beobachtete Überdeckung und der mittlere Pinball-Loss berechnet. Die Unsicherheit wird mit einem nach Kalendertagen gruppierten Bootstrap geschätzt; zusätzlich wird das Intervall der gepaarten Pinball-Loss-Differenz je Gruppe bestimmt. Da die Gruppen deutlich kleiner als der gesamte Holdout sind, dient diese Auswertung als ergänzende, explorative Diagnose.
 
+Zusätzlich wird die empirische Überdeckung nach Bus, Linie, Monat, meteorologischer Jahreszeit, Fahrtdistanz und Umgebungstemperatur aufgeschlüsselt. Distanz und Temperatur werden jeweils in fünf holdoutbasierte Quantilgruppen eingeteilt; die übrigen Merkmale bilden natürliche Kategorien. Für jede Gruppe werden Stichprobengröße und 95\,\%-Perzentilintervall aus einem nach Kalendertagen gruppierten Bootstrap berichtet. Kleine Gruppen werden nicht zusammengefasst, sind wegen ihrer breiten Intervalle jedoch vorsichtig zu interpretieren.
+
 Zur Quantifizierung der Stichprobenunsicherheit werden 2\,000 Bootstrap-Wiederholungen auf dem Holdout durchgeführt. Dabei werden Kalendertage als Resampling-Einheit verwendet, sodass Fahrten desselben Tages gemeinsam in eine Bootstrap-Stichprobe eingehen. Aus den Wiederholungen werden 95\,\%-Perzentilintervalle für Pinball-Loss und empirische Überdeckung berechnet. Zusätzlich wird für jede Wiederholung die Differenz des Pinball-Losses zwischen NGBoost und HistGradientBoosting gebildet; das Intervall dieser gepaarten Differenz ermöglicht einen direkten Vergleich der Modelle. Das Bootstrap-Verfahren bewertet die Unsicherheit der Holdout-Metriken und beinhaltet kein erneutes Training der Modelle.
 
 Ergänzend wird die Permutationswichtigkeit der Eingangsmerkmale für beide Modelle bestimmt. Hierzu wird jeweils ein Merkmal auf dem Holdout zufällig permutiert und die dadurch verursachte Erhöhung des Pinball-Losses gemessen. Die Berechnung wird zehnmal wiederholt; größere positive Werte weisen auf einen stärkeren Beitrag des Merkmals zur Vorhersagegüte hin. Diese Analyse dient der Beschreibung der angepassten Modelle und ist nicht als kausaler Effekt der Merkmale zu interpretieren.
@@ -100,6 +102,13 @@ Die Ergebnisse werden als Kennzahlentabelle, Holdout-Prognosen, Vergleichsdiagra
 \includegraphics[width=\linewidth]{figures/grouped-model-diagnostics.pdf}
 \caption{Gruppierter Modellvergleich im chronologischen Holdout. Die fünf gemeinsamen Gruppen werden nach dem mittleren prognostizierten 95\,\%-Quantil beider Modelle gebildet; x-Positionen entsprechen dem mittleren Quantilwert in kWh. Links: beobachtete Überdeckung mit Sollniveau von 95\,\%. Rechts: gepaarte Pinball-Loss-Differenz $\Delta = L_{\mathrm{NGBoost}}-L_{\mathrm{HistGradientBoosting}}$; negative Werte sprechen für NGBoost, die gestrichelte Null-Linie für gleiche Verluste. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Wegen der Gruppengröße ist die Auswertung explorativ zu interpretieren.}
 \label{fig:grouped-model-diagnostics}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth]{figures/stratified-coverage.pdf}
+\caption{Empirische Überdeckung des 95\,\%-Quantils nach Bus, Linie, Monat, Jahreszeit, Fahrtdistanz und Umgebungstemperatur im chronologischen Holdout. Distanz ist in Kilometern, Temperatur in Grad Celsius angegeben und jeweils in fünf Quantilgruppen eingeteilt. Gruppenlabels enthalten die Stichprobengröße; Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Seltene Liniengruppen weisen entsprechend breite Intervalle auf.}
+\label{fig:stratified-coverage}
 \end{figure}
 
 \begin{figure}[tbp]

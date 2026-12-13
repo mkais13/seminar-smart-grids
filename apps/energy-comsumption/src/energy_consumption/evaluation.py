@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -144,8 +144,12 @@ def calculate_grouped_model_metrics(
     bin_values = np.unique(assignments)
     unique_groups = pd.unique(groups)
     group_indices = [np.flatnonzero(groups == group) for group in unique_groups]
-    coverage_samples = {name: {int(value): [] for value in bin_values} for name in model_names}
-    pinball_samples = {name: {int(value): [] for value in bin_values} for name in model_names}
+    coverage_samples = {
+        name: {int(value): [] for value in bin_values} for name in model_names
+    }
+    pinball_samples = {
+        name: {int(value): [] for value in bin_values} for name in model_names
+    }
     difference_samples = {int(value): [] for value in bin_values}
     rng = np.random.default_rng(random_state)
 
@@ -184,9 +188,9 @@ def calculate_grouped_model_metrics(
             )
             for name in model_names
         }
-        point_loss_difference = point_losses[model_names[0]] - point_losses[
-            model_names[1]
-        ]
+        point_loss_difference = (
+            point_losses[model_names[0]] - point_losses[model_names[1]]
+        )
         loss_difference_ci = np.quantile(
             difference_samples[int(bin_value)], [0.025, 0.975]
         )
@@ -215,9 +219,7 @@ def calculate_grouped_model_metrics(
                     ),
                     "coverage_ci_low": float(coverage_ci[0]),
                     "coverage_ci_high": float(coverage_ci[1]),
-                    "mean_pinball_loss_kwh": float(
-                        point_losses[name]
-                    ),
+                    "mean_pinball_loss_kwh": float(point_losses[name]),
                     "pinball_ci_low": float(pinball_ci[0]),
                     "pinball_ci_high": float(pinball_ci[1]),
                     "paired_loss_difference_kwh": float(point_loss_difference),
@@ -489,6 +491,284 @@ def save_grouped_model_diagnostics_plot(
     plt.close(figure)
 
 
+def calculate_stratified_coverage(
+    features: pd.DataFrame,
+    targets: np.ndarray,
+    predictions: dict[str, np.ndarray],
+    dates: pd.Series,
+    random_state: int,
+    n_quantile_bins: int = 5,
+) -> pd.DataFrame:
+    """Calculate holdout coverage by operating condition with day-bootstrap CIs."""
+    feature_values: dict[str, np.ndarray] = {
+        name: features[name].to_numpy() for name in features.columns
+    }
+    strata: list[dict[str, Any]] = []
+
+    def add_categorical_strata(
+        feature: str,
+        dimension: str,
+        labels: dict[int, str],
+    ) -> None:
+        values = feature_values[feature]
+        for value in sorted(pd.unique(values[~pd.isna(values)])):
+            code = int(value)
+            strata.append(
+                {
+                    "feature": dimension,
+                    "group": labels.get(code, f"Code {code}"),
+                    "mask": values == value,
+                    "range_lower": np.nan,
+                    "range_upper": np.nan,
+                    "unit": "",
+                }
+            )
+
+    add_categorical_strata("busNumber", "Bus", {0: "183", 1: "208"})
+    add_categorical_strata(
+        "busRoute",
+        "Linie",
+        {
+            0: "ohne Linienangabe",
+            1: "31",
+            2: "32",
+            3: "33",
+            4: "46",
+            5: "72",
+            6: "83",
+            7: "N1",
+            8: "N2",
+            9: "N4",
+        },
+    )
+
+    month_names = (
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    )
+    month_values = feature_values["month"].astype(int)
+    for month in sorted(pd.unique(month_values)):
+        strata.append(
+            {
+                "feature": "Monat",
+                "group": month_names[month - 1],
+                "mask": month_values == month,
+                "range_lower": np.nan,
+                "range_upper": np.nan,
+                "unit": "",
+            }
+        )
+
+    seasons = (
+        ("Winter", (12, 1, 2)),
+        ("Frühling", (3, 4, 5)),
+        ("Sommer", (6, 7, 8)),
+        ("Herbst", (9, 10, 11)),
+    )
+    for season, months in seasons:
+        mask = np.isin(month_values, months)
+        if mask.any():
+            strata.append(
+                {
+                    "feature": "Jahreszeit",
+                    "group": season,
+                    "mask": mask,
+                    "range_lower": np.nan,
+                    "range_upper": np.nan,
+                    "unit": "",
+                }
+            )
+
+    numeric_features = (
+        ("drivenDistance", "Fahrtdistanz", 1000, "km"),
+        ("temperature_ambient_mean", "Umgebungstemperatur", 1, "°C"),
+    )
+    for feature, dimension, scale, unit in numeric_features:
+        values = feature_values[feature].astype(float) / scale
+        if feature == "temperature_ambient_mean":
+            values = values - 273.15
+        bin_codes, bin_edges = pd.qcut(
+            values,
+            q=n_quantile_bins,
+            labels=False,
+            retbins=True,
+            duplicates="drop",
+        )
+        bin_codes = np.asarray(bin_codes)
+        for bin_code in np.unique(bin_codes):
+            bin_index = int(bin_code)
+            lower = float(bin_edges[bin_index])
+            upper = float(bin_edges[bin_index + 1])
+            format_value = lambda value: f"{value:.1f}".replace(".", ",")
+            strata.append(
+                {
+                    "feature": dimension,
+                    "group": (
+                        f"{bin_index + 1}. Fünftel "
+                        f"({format_value(lower)}–{format_value(upper)} {unit})"
+                    ),
+                    "mask": bin_codes == bin_code,
+                    "range_lower": lower,
+                    "range_upper": upper,
+                    "unit": unit,
+                }
+            )
+
+    unique_days = pd.unique(
+        pd.DatetimeIndex(pd.to_datetime(dates, utc=True)).normalize()
+    )
+    day_indices = [
+        np.flatnonzero(
+            pd.DatetimeIndex(pd.to_datetime(dates, utc=True)).normalize() == day
+        )
+        for day in unique_days
+    ]
+    bootstrap_samples = [{name: [] for name in predictions} for _ in strata]
+    valid_replicates = np.zeros(len(strata), dtype=int)
+    rng = np.random.default_rng(random_state)
+
+    for _ in range(BOOTSTRAP_REPLICATES):
+        selected_days = rng.integers(0, len(day_indices), size=len(day_indices))
+        sample_indices = np.concatenate([day_indices[index] for index in selected_days])
+        for stratum_index, stratum in enumerate(strata):
+            group_indices = sample_indices[stratum["mask"][sample_indices]]
+            if not len(group_indices):
+                continue
+            valid_replicates[stratum_index] += 1
+            for name, predicted in predictions.items():
+                bootstrap_samples[stratum_index][name].append(
+                    np.mean(targets[group_indices] <= predicted[group_indices])
+                )
+
+    rows = []
+    for stratum_index, stratum in enumerate(strata):
+        indices = np.flatnonzero(stratum["mask"])
+        for name, predicted in predictions.items():
+            interval = np.quantile(
+                bootstrap_samples[stratum_index][name], [0.025, 0.975]
+            )
+            rows.append(
+                {
+                    "feature": stratum["feature"],
+                    "group": stratum["group"],
+                    "range_lower": stratum["range_lower"],
+                    "range_upper": stratum["range_upper"],
+                    "unit": stratum["unit"],
+                    "model": name,
+                    "samples": len(indices),
+                    "observed_coverage": float(
+                        np.mean(targets[indices] <= predicted[indices])
+                    ),
+                    "coverage_ci_low": float(interval[0]),
+                    "coverage_ci_high": float(interval[1]),
+                    "valid_bootstrap_replicates": int(valid_replicates[stratum_index]),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def save_stratified_coverage_plot(
+    stratified_metrics: pd.DataFrame,
+    coverage_probability: float,
+    output_paths: tuple[Path, ...],
+) -> None:
+    model_names = stratified_metrics["model"].drop_duplicates().tolist()
+    feature_names = stratified_metrics["feature"].drop_duplicates().tolist()
+    figure, axes = plt.subplots(3, 2, figsize=(7.1, 8.5), sharex=True)
+    flat_axes = axes.ravel()
+    offsets = (np.arange(len(model_names)) - (len(model_names) - 1) / 2) * 0.18
+
+    for feature_index, (axis, feature) in enumerate(zip(flat_axes, feature_names)):
+        feature_data = stratified_metrics[stratified_metrics["feature"] == feature]
+        first_model = feature_data[feature_data["model"] == model_names[0]]
+        groups = first_model["group"].tolist()
+        group_counts = first_model["samples"].tolist()
+        positions = np.arange(len(groups), dtype=float)
+
+        for model_name, offset in zip(model_names, offsets):
+            model_data = (
+                feature_data[feature_data["model"] == model_name]
+                .set_index("group")
+                .reindex(groups)
+            )
+            values = model_data["observed_coverage"].to_numpy(dtype=float)
+            lower = model_data["coverage_ci_low"].to_numpy(dtype=float)
+            upper = model_data["coverage_ci_high"].to_numpy(dtype=float)
+            axis.errorbar(
+                values,
+                positions + offset,
+                xerr=np.array(
+                    [np.maximum(values - lower, 0), np.maximum(upper - values, 0)]
+                ),
+                fmt="o",
+                color=MODEL_COLORS[model_name],
+                ecolor=MODEL_COLORS[model_name],
+                capsize=2,
+                markersize=3.5,
+                linewidth=0.8,
+                label=model_name,
+            )
+
+        axis.set_yticks(
+            positions,
+            [f"{group} (n={count})" for group, count in zip(groups, group_counts)],
+        )
+        axis.set_ylim(len(groups) - 0.5, -0.5)
+        axis.set_xlim(0, 1)
+        axis.xaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+        axis.axvline(
+            coverage_probability,
+            color="#444444",
+            linestyle=(0, (3, 2)),
+            linewidth=0.8,
+            label=f"Nominale Überdeckung ({coverage_probability:.0%})",
+        )
+        axis.set_title(feature, fontsize=9)
+        axis.tick_params(
+            axis="both", length=2, width=0.6, color="#666666", labelsize=6.5
+        )
+        axis.grid(False)
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        axis.spines["left"].set_color("#666666")
+        axis.spines["bottom"].set_color("#666666")
+        if feature_index // 2 == 2:
+            axis.set_xlabel("Empirische Überdeckung", fontsize=8)
+
+    handles, labels = flat_axes[0].get_legend_handles_labels()
+    figure.legend(
+        handles,
+        labels,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.99),
+        ncols=len(labels),
+    )
+    figure.text(
+        0.5,
+        0.02,
+        "Punkte: empirische Überdeckung; Fehlerbalken: 95-%-Bootstrapintervalle nach Kalendertag; n steht in den Gruppenlabels.",
+        ha="center",
+        fontsize=7,
+        color="#444444",
+    )
+    figure.tight_layout(rect=(0, 0.05, 1, 0.95), h_pad=1.0, w_pad=0.7)
+    for output_path in output_paths:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(output_path, bbox_inches="tight")
+    plt.close(figure)
+
+
 def save_permutation_importance_plot(
     importance_frame: pd.DataFrame,
     coverage_probability: float,
@@ -595,6 +875,14 @@ def save_comparison_artifacts(
         config["random_state"] + 1,
     )
     grouped_metrics.to_csv(run_dir / "grouped_model_diagnostics.csv", index=False)
+    stratified_metrics = calculate_stratified_coverage(
+        features_test,
+        targets_test.to_numpy(),
+        predictions,
+        dates_test,
+        config["random_state"] + 2,
+    )
+    stratified_metrics.to_csv(run_dir / "stratified_coverage.csv", index=False)
     save_comparison_plot(
         metrics,
         bootstrap_intervals,
@@ -611,6 +899,14 @@ def save_comparison_artifacts(
         (
             run_dir / "grouped-model-diagnostics.pdf",
             paper_figures_dir / "grouped-model-diagnostics.pdf",
+        ),
+    )
+    save_stratified_coverage_plot(
+        stratified_metrics,
+        config["coverage_probability"],
+        (
+            run_dir / "stratified-coverage.pdf",
+            paper_figures_dir / "stratified-coverage.pdf",
         ),
     )
 
@@ -630,7 +926,7 @@ def save_comparison_artifacts(
     }
     manifest = {
         **config,
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "created_at_utc": datetime.now(UTC).isoformat(),
         "train_samples": train_samples,
         "holdout_samples": len(targets_test),
         "train_end_utc": train_end,
