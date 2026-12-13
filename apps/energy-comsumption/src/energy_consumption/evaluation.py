@@ -122,6 +122,112 @@ def bootstrap_metric_intervals(
     return intervals, difference_interval
 
 
+def calculate_grouped_model_metrics(
+    targets: np.ndarray,
+    predictions: dict[str, np.ndarray],
+    coverage_probability: float,
+    groups: np.ndarray,
+    random_state: int,
+    n_bins: int = 5,
+) -> pd.DataFrame:
+    """Compare models on shared forecast quintiles with day-bootstrap intervals."""
+    model_names = list(predictions)
+    reference_prediction = np.mean(np.column_stack(list(predictions.values())), axis=1)
+    assignments, bin_edges = pd.qcut(
+        reference_prediction,
+        q=n_bins,
+        labels=False,
+        retbins=True,
+        duplicates="drop",
+    )
+    assignments = np.asarray(assignments)
+    bin_values = np.unique(assignments)
+    unique_groups = pd.unique(groups)
+    group_indices = [np.flatnonzero(groups == group) for group in unique_groups]
+    coverage_samples = {name: {int(value): [] for value in bin_values} for name in model_names}
+    pinball_samples = {name: {int(value): [] for value in bin_values} for name in model_names}
+    difference_samples = {int(value): [] for value in bin_values}
+    rng = np.random.default_rng(random_state)
+
+    for _ in range(BOOTSTRAP_REPLICATES):
+        selected_groups = rng.integers(0, len(group_indices), size=len(group_indices))
+        sample_indices = np.concatenate(
+            [group_indices[index] for index in selected_groups]
+        )
+        for bin_value in bin_values:
+            bin_indices = sample_indices[assignments[sample_indices] == bin_value]
+            if not len(bin_indices):
+                continue
+            sample_losses = {}
+            for name in model_names:
+                predicted = predictions[name][bin_indices]
+                actual = targets[bin_indices]
+                coverage_samples[name][int(bin_value)].append(
+                    np.mean(actual <= predicted)
+                )
+                sample_losses[name] = mean_pinball_loss(
+                    actual, predicted, alpha=coverage_probability
+                )
+                pinball_samples[name][int(bin_value)].append(sample_losses[name])
+            difference_samples[int(bin_value)].append(
+                sample_losses[model_names[0]] - sample_losses[model_names[1]]
+            )
+
+    rows = []
+    for bin_value in bin_values:
+        bin_indices = np.flatnonzero(assignments == bin_value)
+        point_losses = {
+            name: mean_pinball_loss(
+                targets[bin_indices],
+                predictions[name][bin_indices],
+                alpha=coverage_probability,
+            )
+            for name in model_names
+        }
+        point_loss_difference = point_losses[model_names[0]] - point_losses[
+            model_names[1]
+        ]
+        loss_difference_ci = np.quantile(
+            difference_samples[int(bin_value)], [0.025, 0.975]
+        )
+        for name in model_names:
+            coverage_ci = np.quantile(
+                coverage_samples[name][int(bin_value)], [0.025, 0.975]
+            )
+            pinball_ci = np.quantile(
+                pinball_samples[name][int(bin_value)], [0.025, 0.975]
+            )
+            rows.append(
+                {
+                    "model": name,
+                    "prediction_bin": int(bin_value) + 1,
+                    "samples": len(bin_indices),
+                    "bin_lower_kwh": float(bin_edges[int(bin_value)]),
+                    "bin_upper_kwh": float(bin_edges[int(bin_value) + 1]),
+                    "mean_reference_quantile_kwh": float(
+                        np.mean(reference_prediction[bin_indices])
+                    ),
+                    "mean_predicted_quantile_kwh": float(
+                        np.mean(predictions[name][bin_indices])
+                    ),
+                    "observed_coverage": float(
+                        np.mean(targets[bin_indices] <= predictions[name][bin_indices])
+                    ),
+                    "coverage_ci_low": float(coverage_ci[0]),
+                    "coverage_ci_high": float(coverage_ci[1]),
+                    "mean_pinball_loss_kwh": float(
+                        point_losses[name]
+                    ),
+                    "pinball_ci_low": float(pinball_ci[0]),
+                    "pinball_ci_high": float(pinball_ci[1]),
+                    "paired_loss_difference_kwh": float(point_loss_difference),
+                    "paired_loss_difference_ci_low": float(loss_difference_ci[0]),
+                    "paired_loss_difference_ci_high": float(loss_difference_ci[1]),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def calculate_permutation_importance(
     fitted_models: dict[str, Any],
     features: pd.DataFrame,
@@ -261,6 +367,128 @@ def save_comparison_plot(
     plt.close(figure)
 
 
+def save_grouped_model_diagnostics_plot(
+    grouped_metrics: pd.DataFrame,
+    coverage_probability: float,
+    output_paths: tuple[Path, ...],
+) -> None:
+    model_names = grouped_metrics["model"].drop_duplicates().tolist()
+    bin_values = sorted(grouped_metrics["prediction_bin"].unique())
+    bin_means = (
+        grouped_metrics[grouped_metrics["model"] == model_names[0]]
+        .set_index("prediction_bin")
+        .reindex(bin_values)["mean_reference_quantile_kwh"]
+        .to_numpy(dtype=float)
+    )
+    bin_spacing = float(np.diff(bin_means).min()) if len(bin_means) > 1 else 0.0
+    offsets = (np.arange(len(model_names)) - (len(model_names) - 1) / 2) * (
+        0.08 * bin_spacing
+    )
+    figure, axes = plt.subplots(1, 2, figsize=(7.1, 3.5))
+
+    for model_name, offset in zip(model_names, offsets):
+        model_data = (
+            grouped_metrics[grouped_metrics["model"] == model_name]
+            .set_index("prediction_bin")
+            .reindex(bin_values)
+        )
+        values = model_data["observed_coverage"].to_numpy(dtype=float)
+        lower = model_data["coverage_ci_low"].to_numpy(dtype=float)
+        upper = model_data["coverage_ci_high"].to_numpy(dtype=float)
+        axes[0].errorbar(
+            bin_means + offset,
+            values,
+            yerr=np.array(
+                [np.maximum(values - lower, 0), np.maximum(upper - values, 0)]
+            ),
+            fmt="o-",
+            color=MODEL_COLORS[model_name],
+            ecolor=MODEL_COLORS[model_name],
+            capsize=2.5,
+            markersize=4,
+            linewidth=1.0,
+            label=model_name,
+        )
+
+    first_model = grouped_metrics[grouped_metrics["model"] == model_names[0]]
+    first_model = first_model.set_index("prediction_bin").reindex(bin_values)
+    differences = first_model["paired_loss_difference_kwh"].to_numpy(dtype=float)
+    difference_lower = first_model["paired_loss_difference_ci_low"].to_numpy(
+        dtype=float
+    )
+    difference_upper = first_model["paired_loss_difference_ci_high"].to_numpy(
+        dtype=float
+    )
+    axes[1].errorbar(
+        bin_means,
+        differences,
+        yerr=np.array(
+            [
+                np.maximum(differences - difference_lower, 0),
+                np.maximum(difference_upper - differences, 0),
+            ]
+        ),
+        fmt="o-",
+        color="#3d596d",
+        ecolor="#3d596d",
+        capsize=2.5,
+        markersize=4,
+        linewidth=1.0,
+    )
+
+    axes[0].axhline(
+        coverage_probability,
+        color="#444444",
+        linestyle=(0, (3, 2)),
+        linewidth=0.9,
+    )
+    axes[0].set_ylim(0.7, 1.0)
+    axes[0].yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+    axes[0].set_ylabel("Beobachtete Überdeckung")
+    axes[0].set_title("Kalibrierung")
+    axes[1].axhline(0, color="#444444", linestyle=(0, (3, 2)), linewidth=0.9)
+    axes[1].set_ylabel("Δ Pinball-Loss (kWh)")
+    axes[1].set_title("Gepaarte Pinball-Loss-Differenz")
+    for axis in axes:
+        axis.set_xlim(
+            bin_means[0] - 0.12 * (bin_means[-1] - bin_means[0]),
+            bin_means[-1] + 0.12 * (bin_means[-1] - bin_means[0]),
+        )
+        axis.tick_params(axis="both", length=2.5, width=0.6, color="#666666")
+        axis.grid(False)
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        axis.spines["left"].set_color("#666666")
+        axis.spines["bottom"].set_color("#666666")
+    handles, labels = axes[0].get_legend_handles_labels()
+    figure.legend(
+        handles,
+        labels,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.995),
+        ncols=len(model_names),
+    )
+    figure.supxlabel(
+        "Mittleres Prognosequantil der gemeinsamen Gruppe (kWh)",
+        y=0.075,
+        fontsize=8.5,
+    )
+    figure.text(
+        0.5,
+        0.02,
+        "Gemeinsame Fünftel; links leicht horizontal versetzt (nur Darstellung), rechts gepaarte 95-%-Bootstrapintervalle nach Kalendertag.",
+        ha="center",
+        fontsize=7.5,
+        color="#444444",
+    )
+    figure.tight_layout(rect=(0, 0.12, 1, 0.88), w_pad=1.0)
+    for output_path in output_paths:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(output_path, bbox_inches="tight")
+    plt.close(figure)
+
+
 def save_permutation_importance_plot(
     importance_frame: pd.DataFrame,
     coverage_probability: float,
@@ -359,6 +587,14 @@ def save_comparison_artifacts(
         index=features_test.index,
     )
     prediction_frame.to_csv(run_dir / "holdout_predictions.csv", index_label="row")
+    grouped_metrics = calculate_grouped_model_metrics(
+        targets_test.to_numpy(),
+        predictions,
+        config["coverage_probability"],
+        dates_test.to_numpy(),
+        config["random_state"] + 1,
+    )
+    grouped_metrics.to_csv(run_dir / "grouped_model_diagnostics.csv", index=False)
     save_comparison_plot(
         metrics,
         bootstrap_intervals,
@@ -368,6 +604,14 @@ def save_comparison_artifacts(
             paper_figures_dir / "quantile-model-comparison.pdf",
         ),
         len(targets_test),
+    )
+    save_grouped_model_diagnostics_plot(
+        grouped_metrics,
+        config["coverage_probability"],
+        (
+            run_dir / "grouped-model-diagnostics.pdf",
+            paper_figures_dir / "grouped-model-diagnostics.pdf",
+        ),
     )
 
     save_permutation_importance_plot(
