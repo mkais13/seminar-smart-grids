@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,11 @@ TRAINING_COLUMNS = RELEVANT_COLUMNS + [
 DEFAULT_TEST_SIZE = 0.2
 DEFAULT_CV_FOLDS = 5
 DEFAULT_RANDOM_STATE = 42
+
+
+class SplitStrategy(StrEnum):
+    RANDOM = "random"
+    TEMPORAL = "temporal"
 
 
 def load_and_prepare_metadata(
@@ -65,19 +71,20 @@ def make_data_splits(
     test_size: float = DEFAULT_TEST_SIZE,
     cv_folds: int = DEFAULT_CV_FOLDS,
     random_state: int = DEFAULT_RANDOM_STATE,
-    split_strategy: str = "temporal",
+    split_strategy: SplitStrategy = SplitStrategy.TEMPORAL,
 ) -> tuple[np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
     """Return holdout indices and CV folds indexed relative to training data."""
     if not 0 < test_size < 1:
         raise ValueError("test_size must be between 0 and 1")
     if cv_folds < 2:
         raise ValueError("cv_folds must be at least 2")
+    split_strategy = SplitStrategy(split_strategy)
 
     sample_count = len(dates)
     sample_indices = np.arange(sample_count)
     normalized_dates = pd.to_datetime(dates, utc=True).dt.normalize()
 
-    if split_strategy == "random":
+    if split_strategy is SplitStrategy.RANDOM:
         train_indices, test_indices = train_test_split(
             sample_indices,
             test_size=test_size,
@@ -86,7 +93,7 @@ def make_data_splits(
         )
         cv = KFold(n_splits=cv_folds, shuffle=True, random_state=random_state)
         cv_splits = list(cv.split(train_indices))
-    elif split_strategy == "temporal":
+    elif split_strategy is SplitStrategy.TEMPORAL:
         unique_dates = pd.Index(normalized_dates.unique()).sort_values()
         if len(unique_dates) <= cv_folds:
             raise ValueError(

@@ -15,6 +15,7 @@ from energy_consumption.datasets import (
     DEFAULT_RANDOM_STATE,
     DEFAULT_TEST_SIZE,
     PATH_TO_METADATA,
+    SplitStrategy,
 )
 
 
@@ -39,7 +40,7 @@ def main(argv: list[str] | None = None) -> None:
         coverage_probability=arguments.coverage_probability,
         data_path=arguments.data_path,
         results_dir=arguments.results_dir,
-        split_strategy="random",
+        split_strategy=SplitStrategy.TEMPORAL,
         test_size=DEFAULT_TEST_SIZE,
         cv_folds=DEFAULT_CV_FOLDS,
         random_state=DEFAULT_RANDOM_STATE,

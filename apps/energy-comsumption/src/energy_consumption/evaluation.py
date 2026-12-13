@@ -15,12 +15,25 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.ticker import PercentFormatter
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import mean_pinball_loss
 
 from energy_consumption.training import negative_quantile_pinball_scorer
 
 BOOTSTRAP_REPLICATES = 2000
+MODEL_COLORS = {"NGBoost": "#26736b", "HistGradientBoosting": "#c35c3c"}
+FEATURE_LABELS = {
+    "busNumber": "Bus (codiert)",
+    "busRoute": "Linie (codiert)",
+    "drivenDistance": "Fahrtdistanz",
+    "itcs_numberOfPassengers_mean": "Mittlere Passagierzahl",
+    "month": "Monat",
+    "roadTime": "Fahrtdauer",
+    "status_gridIsAvailable_mean": "Oberleitungsverfügbarkeit",
+    "temperature_ambient_mean": "Umgebungstemperatur",
+    "weekday": "Wochentag",
+}
 
 
 def to_jsonable(value: Any) -> Any:
@@ -143,61 +156,166 @@ def save_comparison_plot(
     metrics: pd.DataFrame,
     intervals: dict[str, dict[str, tuple[float, float]]],
     coverage_probability: float,
-    output_path: Path,
+    output_paths: tuple[Path, ...],
+    holdout_samples: int,
 ) -> None:
     model_names = metrics["model"].tolist()
-    colors = ["#26736b", "#c35c3c"]
-    figure, axes = plt.subplots(1, 2, figsize=(9, 4.2))
+    figure, axes = plt.subplots(1, 2, figsize=(7.1, 3.25), sharey=True)
+    positions = np.arange(len(model_names))
 
-    for axis, metric, interval_key, title, ylabel in (
+    for axis, metric, interval_key, title, xlabel in (
         (
             axes[0],
             "test_pinball_loss_kwh",
             "pinball",
-            "Holdout pinball loss",
-            "Pinball loss (kWh)",
+            "Pinball-Loss (niedriger ist besser)",
+            "Pinball-Loss (kWh)",
         ),
         (
             axes[1],
             "observed_coverage",
             "coverage",
-            "Quantile calibration",
-            "Observed coverage",
+            "Beobachtete Überdeckung",
+            "Überdeckung",
         ),
     ):
-        values = metrics[metric].to_numpy()
+        values = metrics[metric].to_numpy(dtype=float)
         lower = np.array([intervals[name][interval_key][0] for name in model_names])
         upper = np.array([intervals[name][interval_key][1] for name in model_names])
-        axis.bar(model_names, values, color=colors, width=0.62)
-        axis.errorbar(
-            np.arange(len(values)),
-            values,
-            yerr=np.vstack(
-                (np.maximum(values - lower, 0), np.maximum(upper - values, 0))
-            ),
-            fmt="none",
-            ecolor="#202523",
-            capsize=4,
-            linewidth=1.2,
-        )
-        axis.set_title(title)
-        axis.set_ylabel(ylabel)
-        axis.tick_params(axis="x", rotation=12)
-        axis.grid(axis="y", alpha=0.25)
-        if interval_key == "coverage":
-            axis.axhline(
-                coverage_probability,
-                color="#202523",
-                linestyle="--",
-                linewidth=1.2,
-                label=f"Nominal {coverage_probability:.0%}",
-            )
-            axis.set_ylim(0, 1.02)
-            axis.legend(frameon=False)
 
-    figure.suptitle(f"{coverage_probability:.0%} coverage quantile comparison")
-    figure.tight_layout()
-    figure.savefig(output_path, dpi=300, bbox_inches="tight")
+        for position, model_name, value, lower_bound, upper_bound in zip(
+            positions, model_names, values, lower, upper
+        ):
+            axis.errorbar(
+                value,
+                position,
+                xerr=np.array(
+                    [[max(value - lower_bound, 0)], [max(upper_bound - value, 0)]]
+                ),
+                fmt="o",
+                color=MODEL_COLORS[model_name],
+                ecolor=MODEL_COLORS[model_name],
+                capsize=2.5,
+                markersize=4,
+                linewidth=1.0,
+            )
+            axis.annotate(
+                f"{value:.1%}" if interval_key == "coverage" else f"{value:.2f}",
+                (value, position),
+                xytext=(5, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=MODEL_COLORS[model_name],
+            )
+
+        axis.set_yticks(positions, model_names)
+        axis.set_ylim(len(model_names) - 0.5, -0.5)
+        axis.set_title(title)
+        axis.set_xlabel(xlabel)
+        axis.grid(False)
+        axis.tick_params(axis="both", length=2.5, width=0.6, color="#666666")
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        axis.spines["left"].set_color("#666666")
+        axis.spines["bottom"].set_color("#666666")
+        for tick, model_name in zip(axis.get_yticklabels(), model_names):
+            tick.set_color(MODEL_COLORS[model_name])
+
+        span = max(float(upper.max() - lower.min()), 1e-6)
+        axis.set_xlim(
+            max(0, float(lower.min()) - 0.08 * span), float(upper.max()) + 0.16 * span
+        )
+
+        if interval_key == "coverage":
+            axis.axvline(
+                coverage_probability,
+                color="#444444",
+                linestyle=(0, (3, 2)),
+                linewidth=0.9,
+            )
+            axis.xaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+            axis.text(
+                0.98,
+                0.04,
+                f"Soll {coverage_probability:.0%}",
+                transform=axis.transAxes,
+                ha="right",
+                va="bottom",
+                fontsize=8,
+                color="#444444",
+            )
+
+    figure.text(
+        0.5,
+        0.02,
+        f"n = {holdout_samples} Fahrten; Fehlerbalken: 95-%-Perzentilintervalle, Bootstrap nach Kalendertag.",
+        ha="center",
+        fontsize=7.5,
+        color="#444444",
+    )
+    figure.tight_layout(rect=(0, 0.09, 1, 1), w_pad=1.1)
+    for output_path in output_paths:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(output_path, bbox_inches="tight")
+    plt.close(figure)
+
+
+def save_permutation_importance_plot(
+    importance_frame: pd.DataFrame,
+    coverage_probability: float,
+    holdout_samples: int,
+    output_paths: tuple[Path, ...],
+) -> None:
+    model_names = importance_frame.columns.tolist()
+    feature_names = (
+        importance_frame.abs().max(axis=1).sort_values(ascending=False).index.tolist()
+    )
+    positions = np.arange(len(feature_names))
+    offsets = (np.arange(len(model_names)) - (len(model_names) - 1) / 2) * 0.28
+    figure, axis = plt.subplots(figsize=(7.1, 4.15))
+
+    for model_name, offset in zip(model_names, offsets):
+        axis.barh(
+            positions + offset,
+            importance_frame.loc[feature_names, model_name],
+            height=0.24,
+            color=MODEL_COLORS[model_name],
+            label=model_name,
+        )
+
+    axis.axvline(0, color="#444444", linewidth=0.8)
+    axis.set_yticks(
+        positions,
+        [FEATURE_LABELS.get(name, name) for name in feature_names],
+    )
+    axis.set_ylim(len(feature_names) - 0.5, -0.5)
+    axis.set_xlabel("Änderung des Pinball-Losses durch Permutation (kWh)")
+    axis.set_title(f"Permutationswichtigkeit des {coverage_probability:.0%}-Quantils")
+    axis.tick_params(axis="both", length=2.5, width=0.6, color="#666666")
+    axis.grid(False)
+    axis.spines["top"].set_visible(False)
+    axis.spines["right"].set_visible(False)
+    axis.spines["left"].set_color("#666666")
+    axis.spines["bottom"].set_color("#666666")
+    figure.legend(
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.98),
+        ncols=len(model_names),
+    )
+    figure.text(
+        0.5,
+        0.025,
+        f"Mittel aus zehn Permutationen; n = {holdout_samples}. Positive Werte bedeuten höheren Testverlust; keine kausale Interpretation.",
+        ha="center",
+        fontsize=7.5,
+        color="#444444",
+    )
+    figure.tight_layout(rect=(0, 0.09, 1, 0.91))
+    for output_path in output_paths:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(output_path, bbox_inches="tight")
     plt.close(figure)
 
 
@@ -219,6 +337,8 @@ def save_comparison_artifacts(
     holdout_start: str,
 ) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
+    paper_figures_dir = Path(__file__).resolve().parents[2] / "latex" / "figures"
+    paper_figures_dir.mkdir(parents=True, exist_ok=True)
     importance_frame = calculate_permutation_importance(
         fitted_models,
         features_test,
@@ -243,25 +363,22 @@ def save_comparison_artifacts(
         metrics,
         bootstrap_intervals,
         config["coverage_probability"],
-        run_dir / "comparison.png",
+        (
+            run_dir / "comparison.pdf",
+            paper_figures_dir / "quantile-model-comparison.pdf",
+        ),
+        len(targets_test),
     )
 
-    importance_figure, importance_axis = plt.subplots(figsize=(8, 5))
-    importance_frame.sort_values("NGBoost").plot.barh(
-        ax=importance_axis,
-        color=["#26736b", "#c35c3c"],
-        width=0.76,
+    save_permutation_importance_plot(
+        importance_frame,
+        config["coverage_probability"],
+        len(targets_test),
+        (
+            run_dir / "permutation_importance.pdf",
+            paper_figures_dir / "permutation-importance.pdf",
+        ),
     )
-    importance_axis.axvline(0, color="#202523", linewidth=0.8)
-    importance_axis.set(
-        xlabel="Increase in pinball loss after permutation (kWh)",
-        ylabel="",
-        title=f"Feature importance at {config['coverage_probability']:.0%} coverage",
-    )
-    importance_axis.grid(axis="x", alpha=0.25)
-    importance_figure.tight_layout()
-    importance_figure.savefig(run_dir / "permutation_importance.png", dpi=300)
-    plt.close(importance_figure)
 
     best_parameters = {
         name: to_jsonable(search.best_params_)

@@ -18,6 +18,7 @@ from energy_consumption.datasets import (
     PATH_TO_METADATA,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,
+    SplitStrategy,
     load_and_prepare_metadata,
     make_data_splits,
 )
@@ -48,7 +49,7 @@ def run_comparison(
     cv_folds: int = DEFAULT_CV_FOLDS,
     n_iter: int = DEFAULT_N_ITER,
     random_state: int = DEFAULT_RANDOM_STATE,
-    split_strategy: str = "random",
+    split_strategy: SplitStrategy = SplitStrategy.RANDOM,
     n_jobs: int = 1,
 ) -> Path:
     """Tune, fit, compare, and persist both model families; return run directory."""
@@ -56,6 +57,7 @@ def run_comparison(
         raise ValueError("coverage_probability must be strictly between 0 and 1")
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
+    split_strategy = SplitStrategy(split_strategy)
     data_path = Path(data_path).resolve()
     results_dir = Path(results_dir).resolve()
     if not data_path.is_file():
@@ -94,7 +96,7 @@ def run_comparison(
         "cv_folds": cv_folds,
         "n_iter": n_iter,
         "random_state": random_state,
-        "split_strategy": split_strategy,
+        "split_strategy": split_strategy.value,
         "n_jobs": n_jobs,
         "search_spaces": {
             model_family: to_jsonable(get_search_space(model_family))
