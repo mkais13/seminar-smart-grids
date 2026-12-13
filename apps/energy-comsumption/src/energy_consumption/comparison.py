@@ -48,7 +48,7 @@ def run_comparison(
     cv_folds: int = DEFAULT_CV_FOLDS,
     n_iter: int = DEFAULT_N_ITER,
     random_state: int = DEFAULT_RANDOM_STATE,
-    split_strategy: str = "temporal",
+    split_strategy: str = "random",
     n_jobs: int = 1,
 ) -> Path:
     """Tune, fit, compare, and persist both model families; return run directory."""

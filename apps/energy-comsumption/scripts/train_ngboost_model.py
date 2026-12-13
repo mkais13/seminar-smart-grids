@@ -2,11 +2,8 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scipy.stats as stats
-import seaborn as sns
 from energy_consumption.datasets import (
     PATH_TO_METADATA,
-    ROAD_TIME_COLUMN_NAME,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,
     load_and_prepare_metadata,
@@ -26,117 +23,6 @@ from sklearn.tree import DecisionTreeRegressor
 
 # %%
 prepared_metadata_df = load_and_prepare_metadata(PATH_TO_METADATA.resolve())
-
-# %%
-sns.histplot(
-    prepared_metadata_df,
-    x=TARGET_COLUMN_NAME,
-    bins=30,
-)
-plt.show()
-
-# %%
-# Investigate distribution of data
-plot_df = prepared_metadata_df.assign(
-    temperature_band=pd.cut(
-        prepared_metadata_df["temperature_ambient_mean"] - 273.15,
-        bins=[-np.inf, 10, 20, np.inf],
-        labels=["Cold (<10 C)", "Mild (10-20 C)", "Warm (>=20 C)"],
-        right=False,
-    )
-)
-fig, axes = plt.subplots(2, 2, figsize=(8, 8))
-
-sns.histplot(
-    plot_df,
-    x=TARGET_COLUMN_NAME,
-    hue="temperature_band",
-    # stat="density",
-    common_norm=False,
-    bins=30,
-    kde=True,
-    ax=axes[0][0],
-)
-axes[0][0].set_title("Energy consumption by temperature")
-
-plot_df = prepared_metadata_df.assign(
-    distance_band=pd.cut(
-        prepared_metadata_df["drivenDistance"] / 1000,
-        bins=[-np.inf, 100, 150, 200, 250, np.inf],
-        right=False,
-    )
-)
-sns.histplot(
-    plot_df,
-    x=TARGET_COLUMN_NAME,
-    hue="distance_band",
-    # stat="density",
-    common_norm=False,
-    bins=30,
-    kde=True,
-    ax=axes[0][1],
-)
-axes[0][1].set_title("Energy consumption by driven distance (in km)")
-
-plot_df = prepared_metadata_df.assign(
-    passenger_band=pd.cut(
-        prepared_metadata_df["itcs_numberOfPassengers_mean"],
-        bins=[0, 10, 20, 30, np.inf],
-        right=False,
-    )
-)
-sns.histplot(
-    plot_df,
-    x=TARGET_COLUMN_NAME,
-    hue="passenger_band",
-    # stat="density",
-    common_norm=False,
-    bins=30,
-    kde=True,
-    ax=axes[1][0],
-)
-axes[1][0].set_title("Energy consumption by # of passengers")
-
-plot_df = prepared_metadata_df.assign(
-    road_time_band=pd.cut(
-        prepared_metadata_df[ROAD_TIME_COLUMN_NAME] / 60 / 60,
-        bins=[-np.inf, 7, 11, 15, 19, np.inf],
-        right=False,
-    )
-)
-sns.histplot(
-    plot_df,
-    x=TARGET_COLUMN_NAME,
-    hue="road_time_band",
-    # stat="density",
-    common_norm=False,
-    bins=30,
-    kde=True,
-    ax=axes[1][1],
-)
-axes[1][1].set_title("Energy consumption by time spent on road (in h)")
-
-
-plt.tight_layout()
-plt.show()
-
-print("Mean:", prepared_metadata_df[TARGET_COLUMN_NAME].mean())
-print("Median:", prepared_metadata_df[TARGET_COLUMN_NAME].median())
-print("Skewness:", prepared_metadata_df[TARGET_COLUMN_NAME].skew())
-print("Kurtosis:", prepared_metadata_df[TARGET_COLUMN_NAME].kurtosis())
-
-# %%
-fig, axes = plt.subplots(1, 2, figsize=(8, 4))
-stats.probplot(
-    prepared_metadata_df[TARGET_COLUMN_NAME].dropna(),
-    dist="norm",
-    plot=axes[0],
-)
-axes[0].set_title("Normal Q-Q plot")
-
-sns.histplot(np.log(prepared_metadata_df[TARGET_COLUMN_NAME]), kde=True, ax=axes[1])
-axes[1].set_title("Log energy consumption")
-plt.show()
 
 # %%
 features = prepared_metadata_df[TRAINING_COLUMNS]
