@@ -3,6 +3,8 @@
 Bewusst getrennt von ``metadata.py`` gehalten; dieses Modul importiert nur daraus.
 """
 
+import json
+import urllib.request
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,33 +14,25 @@ from ngboost.distns import Gamma
 
 from energy_consumption.metadata import (
     PATH_TO_METADATA,
-    ROAD_TIME_COLUMN_NAME,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,
     load_and_prepare_metadata,
 )
 
-# Nur von scripts/train_ngboost_model_optimization.py verwendet (dokumentierter Vergleich:
-# die Geschwindigkeitsvariante war schlechter, das Bedarfsprofil nutzt TRAINING_COLUMNS).
-SPEED_COLUMN_NAME = "speed_kmh"
-# Strecke und Fahrzeit sind nahezu kollinear (r = 0.993), daher wird die Fahrzeit
-# durch die mittlere Geschwindigkeit ersetzt (die Strecke bleibt erhalten).
-OPTIMIZATION_TRAINING_COLUMNS = [
-    column for column in TRAINING_COLUMNS if column != ROAD_TIME_COLUMN_NAME
-] + [SPEED_COLUMN_NAME]
-
-
-def add_speed_feature(df: pd.DataFrame) -> pd.DataFrame:
-    """Gibt eine Kopie eines aufbereiteten DataFrames mit ``speed_kmh`` zurück.
-
-    speed_kmh = drivenDistance [m] / 1000 / (roadTime [s] / 3600). Die Eingabe
-    (und metadata.py) bleibt unverändert.
-    """
-    result = df.copy()
-    result[SPEED_COLUMN_NAME] = (
-        result["drivenDistance"] / 1000 / (result[ROAD_TIME_COLUMN_NAME] / 3600)
-    )
-    return result
+DATASET_DIR = PATH_TO_METADATA.resolve().parent
+WEATHER_PATH = DATASET_DIR / "weather_zurich_daily.csv"
+# Zürich, Open-Meteo-Archiv (ERA5-Reanalyse, keine Stationsmessung)
+WEATHER_LATITUDE = 47.3769
+WEATHER_LONGITUDE = 8.5417
+WEATHER_START_YEAR = 1991
+WEATHER_END_YEAR = 2025
+WEATHER_URL = (
+    "https://archive-api.open-meteo.com/v1/archive"
+    f"?latitude={WEATHER_LATITUDE}&longitude={WEATHER_LONGITUDE}"
+    f"&start_date={WEATHER_START_YEAR}-01-01&end_date={WEATHER_END_YEAR}-12-31"
+    "&daily=temperature_2m_mean,temperature_2m_min,temperature_2m_max"
+    "&timezone=Europe%2FZurich"
+)
 
 
 def load_missions_with_dates() -> pd.DataFrame:
@@ -92,6 +86,45 @@ def load_model_data_with_dates() -> tuple[pd.DataFrame, pd.DataFrame]:
     return prepared_df, missions_df
 
 
+def load_zurich_daily_weather() -> pd.DataFrame:
+    """Tägliche Zürcher Temperatur (1991-2025), Index ``date``.
+
+    Spalten: temperature_2m_mean, temperature_2m_min, temperature_2m_max in Grad C.
+    Fehlt die Cache-Datei ``dataset/weather_zurich_daily.csv``, wird sie von Open-Meteo
+    heruntergeladen und gespeichert.
+    """
+    if not WEATHER_PATH.exists():
+        request = urllib.request.Request(
+            WEATHER_URL, headers={"User-Agent": "seminar-smart-grids-script"}
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            payload = json.load(response)
+        pd.DataFrame(payload["daily"]).rename(columns={"time": "date"}).to_csv(
+            WEATHER_PATH, index=False
+        )
+        print("Downloaded and cached:", WEATHER_PATH)
+    return pd.read_csv(WEATHER_PATH, parse_dates=["date"]).set_index("date")
+
+
+def add_bus_days(missions_df: pd.DataFrame) -> pd.DataFrame:
+    """Fasst die Fahrten zu Busstagen zusammen (ein Busstag = ein Bus an einem Datum).
+
+    Fügt ``missions_df`` die Spalte ``bus_day`` (laufende Nummer des Busstags) hinzu und
+    gibt eine Tabelle mit einer Zeile je Busstag zurück: busNumber, date, weekday, month,
+    n_missions (Fahrten) und energy_kwh (Summe der Fahrten). Die Busstag-Nummern sind
+    aufsteigend sortiert, die Zeilen der Tabelle liegen in dieser Reihenfolge.
+    """
+    missions_df["bus_day"] = missions_df.groupby(["busNumber", "date"]).ngroup()
+    return missions_df.groupby("bus_day").agg(
+        busNumber=("busNumber", "first"),
+        date=("date", "first"),
+        weekday=("weekday", "first"),
+        month=("month", "first"),
+        n_missions=("bus_day", "size"),
+        energy_kwh=("energyConsumption", "sum"),
+    )
+
+
 def build_ngboost(
     dist=Gamma,
     n_estimators: int = 500,
@@ -126,13 +159,11 @@ class BootstrapResult:
 
     daily_samples: Tagesenergie [kWh], Form (Tage, number_of_draws).
     drawn_bus_days: gezogene Busstag-Indizes, Form (Tage, number_of_draws).
-    model_temperature_c: mittlere Modelltemperatur je Tag [Grad C] (Mittel über alle Fahrten).
     fallback_dates: Zahl der Daten, deren Kandidatenpool kleiner als ``min_pool`` war.
     """
 
     daily_samples: np.ndarray
     drawn_bus_days: np.ndarray
-    model_temperature_c: np.ndarray
     fallback_dates: int
 
 
@@ -205,8 +236,7 @@ def bootstrap_daily_energy(
     mission_features = pd.DataFrame(feature_values[rows], columns=TRAINING_COLUMNS)
     date_index = draw_id // number_of_draws
     # Tagesmitteltemperatur des Referenzdatums als Temperaturmerkmal jeder gezogenen Fahrt
-    mission_model_c = weather_c[date_index]
-    mission_features["temperature_ambient_mean"] = mission_model_c + 273.15
+    mission_features["temperature_ambient_mean"] = weather_c[date_index] + 273.15
 
     # in Blöcken vorhersagen und je Fahrt eine Energieprobe ziehen
     samples = np.empty(len(mission_features))
@@ -218,7 +248,4 @@ def bootstrap_daily_energy(
     daily_samples = np.bincount(draw_id, weights=samples, minlength=len(flat_days)).reshape(
         len(dates), number_of_draws
     )
-    model_temperature_c = np.bincount(
-        date_index, weights=mission_model_c, minlength=len(dates)
-    ) / np.bincount(date_index, minlength=len(dates))
-    return BootstrapResult(daily_samples, drawn, model_temperature_c, fallbacks)
+    return BootstrapResult(daily_samples, drawn, fallbacks)

@@ -1,7 +1,11 @@
-# Ergebnis (Messwerte; Lauf dieses Skripts ca. 130 s, Leistungsanalyse
-# apps/power-optimization/analysis_influence_power.py < 2 s). Schwelle "irrelevant":
-# Auslegungsleistung ändert sich in ALLEN Konfigurationen um < 2 % und der historische
-# Effekt ist klein.
+# ERGEBNIS (Messwerte aus einem Lauf dieses Skripts, ca. 6 Minuten; die Leistungsanalyse
+# apps/power-optimization/analysis_optimization.py braucht < 1 Minute und liest die hier
+# geschriebenen Dateien). Schwelle "irrelevant": Auslegungsleistung ändert sich in ALLEN
+# Konfigurationen um < 2 % und der historische Effekt ist klein.
+#
+# Konfigurationen: S780 / S500 = Speicher 780 / 500 kWh ohne Zwischenladung; D780_n1_1h = 780 kWh
+# mit einer 1-h-Zwischenladung (150 kW); D500_n2_1h = 500 kWh mit zwei 1-h-Zwischenladungen;
+# jeweils 8 h Nachtladung und q95-Bedarf. Teil W (Wetterjahre) steht am Ende dieses Blocks.
 #
 # A. Historische Busstage (1129 Busstage, Energie je Busstag = Summe der Fahrten):
 #   - Wochentag: Kruskal-Wallis H=46, p=3e-8, eta²_H=0.036 (klein); Fahrten je Busstag
@@ -83,65 +87,87 @@
 #   Für E <= Tagesbedarf (praktisch alle realistischen Fälle) ist die Subtraktion
 #   gleichwertig; E > Segmentbedarf (231-365 Tage) allein verursacht keine Abweichung.
 #
-# E. Code-Fakten (im Code geprüft):
-#   - StorageParams.charging_profile: wirkt nur über die Summe (effective_hours,
-#     optimization.py _build_simulation_setup); die Form der 24 Werte ist egal (nur
-#     Validierung: Länge 24, Werte in [0, 1]).
-#   - extra_capacity_kwh: Standard 0; nur über CLI --extra-capacity (main.py) und
-#     Parameter von depot_intermediate_params durchgereicht; nirgends ungleich 0 außer in Tests.
-#   - intermediate_charging_factor / default_charging_shares (Segmentmodell): nur im
-#     Nicht-Depot-Pfad (main.py --segments/--factors, scenario_analysis.py); Standard
-#     Faktor 1; das Depotmodell (feste Zwischenladung) ersetzt es fachlich, der Faktor ist
-#     laut Doku "optimistisch, nur Vergleich".
-#   - optimize_charging_power_iterative: nur Vergleichsspalte in main.py (überschießt,
-#     unterstützt keine festen Ladungen).
-#   - MIN_POOL-Fallback (Pool < 10 Busstage -> nur Wochentag): 4 / 5 / 5 von 365 Tagen in
-#     1996 / 2010 / 2022 (Variante current).
+# W. Referenzjahre (Teil W1/W2, Zürich 1991-2025, Heizgradtage Basis 15 Grad C): 1996 ist das
+#   kälteste Jahr (Mittel 8.8 Grad C, 2503 Heizgradtage), 2010 hat die meisten Heizgradtage
+#   (9.0 Grad C, 2531, 61 Frosttage), 2022 ist das wärmste (11.2 Grad C, 1980). Der Bus-
+#   Messzeitraum 2019-2022 enthält nur 2022 als Referenzjahr; 1996 und 2010 liegen
+#   außerhalb und dienen als kalte Temperaturszenarien für die Zürcher Temperatur.
 #
-# Empfehlung: Keinen Parameter entfernen, der die Schwelle (< 2 % in allen Konfigurationen)
-# verfehlt. Wochentag und Monat: Effekt 4-8 % auf S780/D500_n2, nach Seed-Replikaten (B2)
-# 5-14 Std groß, also kein Seed-Rauschen -> nach Schwelle relevant (historisch klein,
-# eta² 0.04); nur in D780_n1 < 2 %. Temperatur: relevant. Unter der Schwelle liegen:
-# Code-Parameter extra_capacity_kwh, charging_profile-Form, MIN_POOL-Fallback (ca. 1 % der
-# Tage), Faktor/Segmentmodell (Legacy), iterative Variante, sowie die Subtraktion
-# anstelle des Depotmodells für E <= Tagesbedarf.
+# ENTSCHEIDUNG (Parameter-Relevanz, aus Teil A-D und den Code-Prüfungen)
+#   BEHALTEN (Effekt über der Schwelle oder statistisch eindeutig):
+#   - Temperatur (Zürcher Tagesmittel): -14 bis -26 % Auslegungsleistung, wenn sie entfällt.
+#   - Wochentag und Monat +-1 als Bedingung des Bootstraps: 4-8 % auf S780/D500_n2, 5-14 Std
+#     groß (B2), kein Seed-Rauschen; historisch klein (eta² 0.04), aber signifikant.
+#   - MIN_POOL-Fallback (Pool < 10 Busstage -> nur Wochentag): betrifft nur 4/5/5 von 365 Tagen
+#     (1996/2010/2022), kostet eine Zeile Code und verhindert Ziehungen aus winzigen Pools.
+#   - Referenzjahre 1996/2010/2022 (nur eine Liste): 2010 ist maßgebend, die anderen liegen
+#     0.3-4.6 % darunter.
+#   - Quantile 50/90/95/100, Depotmodell (Nachtleistung per Bisektion plus feste Zwischen-
+#     ladungen) und evaluate_design.
+#   ENTFERNT (Kernel und Ergebnis, Zahlen aus analysis_optimization.py bzw. früherem Lauf):
+#   - StorageParams.charging_profile: wirkte nur über die Summe der 24 Werte (Ladestunden h);
+#     die Form war ohne Einfluss (Leistung skaliert exakt mit 1/h). Ersetzt durch den
+#     einfachen Parameter night_hours.
+#   - extra_capacity_kwh: war überall 0 (nur CLI-Platzhalter und Tests); entfernt.
+#   - intermediate_charging_factor (Kapazität x2/x3, ein Segment je Tag): zu optimistisch.
+#     q95, 8 h: Auslegungsleistung 80.5-82.8 kW für jede Kapazität (x3: 350 kWh 82.7, 500 kWh
+#     81.9, 600 kWh 81.4, 780 kWh 80.5; x2 ab 500 kWh 82.8/82.4/81.8), weil der vergrößerte
+#     Speicher über Tage puffert und Zwischenladung gar nicht modelliert wird. Das Depotmodell
+#     mit realer Kapazität liefert 45-64 kW bei 780 kWh (n=1, 1 h: 64.3 kW; n=2, 2 h: 16.3 kW).
+#   - Generisches Segmentmodell (charging_shares 0.75/0.125/0.125, demand_shares 1/k): teilte
+#     dieselbe Nachtleistung P auf Nacht- und Zwischenladung auf und braucht deshalb viel zu
+#     große Leistungen (q95, 8 h): 2 Segmente 350 kWh unzulässig, 500: 272.0 kW, 600: 172.0,
+#     780: 84.3; 3 Segmente 350: 211.0, 500: 136.0, 600: 89.6, 780: 83.0 kW. Vom Depotmodell
+#     (feste 150-kW-Zwischenladung) fachlich abgelöst.
+#   - optimize_charging_power_iterative (Template-Iteration): überschießt; Beispiel Bedarf
+#     10, 100, 10, 10, 10 bei h = 1: 82 statt 55 kW. Auf q95-Profilen 0.7-1.4 % über der
+#     Bisektion bei 780 kWh, bis 9.6 % bei 1000 kWh. Als kleine Vergleichsfunktion in
+#     analysis_optimization.py erhalten.
+#   - add_speed_feature / OPTIMIZATION_TRAINING_COLUMNS / train_ngboost_model_optimization.py
+#     (roadTime durch Geschwindigkeit ersetzt): schlechter, MAE 17.68 gegen 16.04 kWh,
+#     konforme 95-%-Abdeckung 0.924 gegen 0.963 (analysis_data_and_model.py, Teil D2).
+#   - Subtraktion der Zwischenenergie vom Tagesbedarf anstelle des Depotmodells bleibt nur
+#     als Vergleich (analysis_optimization.py): identisch, solange E <= Tagesbedarf; -31 bis
+#     -36 % zu niedrig, wenn E > Tagesbedarf (2 x 2 h x 150 kW = 600 kWh).
 
 # %% Hinweise
-# Quantifiziert, welche Einflussparameter der Pipeline (Wochentag, Monat/Jahreszeit,
-# Temperatur) den Tagesbedarf tatsächlich beeinflussen. Es wird nichts an der Pipeline
-# geändert. Teil A: historische Busstage; Teil B: Bootstrap-Varianten je Referenzjahr
-# (schreibt dataset/analysis_bootstrap_<variante>_<jahr>.csv für die Leistungsanalyse).
-# explore_weather_zurich.py und prepare_optimization_data.py müssen vorher gelaufen sein.
+# Teil W: Vergleich der Zürcher Wetterjahre (Temperaturniveau, Heizgradtage) zur Wahl der
+#   Referenzjahre. Die Open-Meteo-Archivdaten sind ERA5-Reanalyse, keine Stationsmessung.
+# Teil A: Welche Einflussparameter (Wochentag, Monat/Jahreszeit, Temperatur) beeinflussen den
+#   Tagesbedarf in den historischen Busstagen?
+# Teil B/B2: Bootstrap-Varianten je Referenzjahr bzw. Seed-Replikate. Schreibt
+#   dataset/analysis_bootstrap_<variante>_<jahr>.csv und
+#   dataset/analysis_seed_<variante>_<jahr>_seed<seed>.csv (Spalten date, energy_q95_kwh);
+#   die Auswertung der Auslegungsleistung steht in apps/power-optimization/analysis_optimization.py.
+# Es wird nichts an der Pipeline geändert. Laufzeit ca. 8 Minuten (Teile B und B2).
 
 # %%
 import time
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from energy_consumption.metadata import (
-    PATH_TO_METADATA,
-    TARGET_COLUMN_NAME,
-    TRAINING_COLUMNS,
-)
+from energy_consumption.metadata import TARGET_COLUMN_NAME, TRAINING_COLUMNS
 from energy_consumption.optimization_data import (
+    DATASET_DIR,
+    add_bus_days,
     bootstrap_daily_energy,
     load_model_data_with_dates,
+    load_zurich_daily_weather,
     train_mission_model,
 )
-from ngboost.distns import Gamma
 from scipy import stats
 
 REFERENCE_YEARS = [1996, 2010, 2022]
-N_SAMPLES = 500  # Designset je Datum (wie prepare_optimization_data.py)
+N_SAMPLES = 500  # Designziehungen je Datum
 SEED = 42
 REPLICATE_SEEDS = [1, 2, 3, 4, 5]  # Teil B2: Seed-Replikate (Jahr 2010)
 REPLICATE_YEAR = 2010
 MIN_POOL = 10
 SEASON_WINDOW_MONTHS = 1
 QUANTILE = 0.95
+HEATING_BASE_C = 15.0  # Basistemperatur der Heizgradtage
 WEEKDAY_NAMES = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-DATASET_DIR = PATH_TO_METADATA.resolve().parent
-WEATHER_PATH = DATASET_DIR / "weather_zurich_daily.csv"
 # Variante -> Argumente von bootstrap_daily_energy
 VARIANTS = {
     "current": {"condition_on_weekday": True, "month_window": SEASON_WINDOW_MONTHS},
@@ -156,20 +182,111 @@ VARIANTS = {
 }
 start_time = time.time()
 
-# %% A0: Daten laden
-prepared_df, missions_df = load_model_data_with_dates()
-missions_df["bus_day"] = missions_df.groupby(["busNumber", "date"]).ngroup()
-bus_days_df = missions_df.groupby("bus_day").agg(
-    date=("date", "first"),
-    weekday=("weekday", "first"),
-    month=("month", "first"),
-    n_missions=("bus_day", "size"),
-    energy_kwh=("energyConsumption", "sum"),
+# %% W1: Wetterjahre, Tabelle je Jahr
+weather_df = load_zurich_daily_weather().reset_index()
+weather_df = weather_df.rename(
+    columns={
+        "temperature_2m_mean": "t_mean",
+        "temperature_2m_min": "t_min",
+        "temperature_2m_max": "t_max",
+    }
 )
-weather_df = pd.read_csv(WEATHER_PATH, parse_dates=["date"]).set_index("date")
-weather_mean = weather_df["temperature_2m_mean"]
-bus_days_df["temperature_c"] = weather_mean.reindex(bus_days_df["date"]).to_numpy()
-print("Busstage:", len(bus_days_df), "ohne Wetter:", int(bus_days_df["temperature_c"].isna().sum()))
+weather_df["year"] = weather_df["date"].dt.year
+print(weather_df.shape, weather_df["date"].min().date(), weather_df["date"].max().date())
+print("Missing daily means:", int(weather_df["t_mean"].isna().sum()))
+
+prepared_df, missions_df = load_model_data_with_dates()
+bus_years = set(range(missions_df["date"].min().year, missions_df["date"].max().year + 1))
+
+weather_df["heating_degree_days"] = (HEATING_BASE_C - weather_df["t_mean"]).clip(lower=0)
+year_table = weather_df.groupby("year").agg(
+    mean_c=("t_mean", "mean"),
+    std_c=("t_mean", "std"),
+    min_c=("t_min", "min"),
+    max_c=("t_max", "max"),
+    frost_days=("t_mean", lambda s: int((s < 0).sum())),
+    hdd=("heating_degree_days", "sum"),
+)
+winter_df = weather_df[weather_df["date"].dt.month.isin([12, 1, 2])]
+year_table["winter_mean_c"] = winter_df.groupby("year")["t_mean"].mean()
+coldest = year_table["mean_c"].idxmin()
+warmest = year_table["mean_c"].idxmax()
+most_hdd = year_table["hdd"].idxmax()
+year_table["marks"] = [
+    ",".join(
+        [
+            tag
+            for condition, tag in (
+                (year == coldest, "COLDEST"),
+                (year == warmest, "WARMEST"),
+                (year == most_hdd, "MOST_HDD"),
+                (year in bus_years, "BUS_PERIOD"),
+            )
+            if condition
+        ]
+    )
+    for year in year_table.index
+]
+print(year_table.round(2).to_string())
+print(f"Coldest {coldest}, warmest {warmest}, most HDD {most_hdd}")
+
+# %% W2: Abbildungen
+weather_df["day_of_year"] = weather_df["date"].dt.day_of_year
+weather_df["smooth"] = weather_df.groupby("year")["t_mean"].transform(
+    lambda s: s.rolling(7, center=True, min_periods=1).mean()
+)
+fig, ax = plt.subplots(figsize=(12, 6))
+for _, group in weather_df.groupby("year"):
+    ax.plot(group["day_of_year"], group["smooth"], color="grey", lw=0.5, alpha=0.6)
+climate = weather_df.groupby("day_of_year")["smooth"].agg(["mean", "std"])
+ax.fill_between(
+    climate.index,
+    climate["mean"] - climate["std"],
+    climate["mean"] + climate["std"],
+    color="tab:blue",
+    alpha=0.2,
+    label="Climatological mean +/- 1 std",
+)
+ax.plot(climate.index, climate["mean"], color="tab:blue", lw=1.5)
+for year, color, label in (
+    (coldest, "tab:cyan", "coldest"),
+    (warmest, "tab:red", "warmest"),
+    (most_hdd, "tab:purple", "most HDD"),
+):
+    group = weather_df[weather_df["year"] == year]
+    ax.plot(group["day_of_year"], group["smooth"], color=color, lw=1.8, label=f"{year} ({label})")
+ax.set(
+    xlabel="Day of year",
+    ylabel="Temperature, 7-day rolling mean [degC]",
+    title="Zurich daily mean temperature, all years",
+)
+ax.legend()
+plt.tight_layout()
+plt.show()
+
+fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+axes[0].bar(year_table.index, year_table["hdd"], color="tab:orange")
+axes[0].set(
+    xlabel="Year",
+    ylabel=f"Heating degree days (base {HEATING_BASE_C:.0f} degC)",
+    title="Heating degree days per year",
+)
+years = list(year_table.index)
+axes[1].boxplot(
+    [weather_df.loc[weather_df["year"] == year, "t_mean"].dropna() for year in years],
+    tick_labels=years,
+)
+axes[1].set(xlabel="Year", ylabel="Daily mean temperature [degC]", title="Daily mean per year")
+axes[1].tick_params(axis="x", rotation=90)
+plt.tight_layout()
+plt.show()
+
+# %% A0: Historische Busstage mit Zürcher Temperatur
+weather_mean_c = weather_df.set_index("date")["t_mean"]
+all_bus_days_df = add_bus_days(missions_df)
+bus_days_df = all_bus_days_df.copy()
+bus_days_df["temperature_c"] = weather_mean_c.reindex(bus_days_df["date"]).to_numpy()
+print("\nBusstage:", len(bus_days_df), "ohne Wetter:", int(bus_days_df["temperature_c"].isna().sum()))
 bus_days_df = bus_days_df.dropna(subset=["temperature_c"]).copy()
 
 
@@ -225,11 +342,11 @@ for column in ("energy_kwh", "n_missions"):
     rank_biserial = 2 * u_statistic / (len(weekday_values) * len(weekend_values)) - 1
     print(
         f"\nWerktag vs. Wochenende ({column}): Mittel {weekday_values.mean():.2f} vs. "
-        f"{weekend_values.mean():.2f} (Verhältnis {weekend_values.mean() / weekday_values.mean():.3f}), "
+        f"{weekend_values.mean():.2f} "
+        f"(Verhältnis {weekend_values.mean() / weekday_values.mean():.3f}), "
         f"q95 {weekday_values.quantile(QUANTILE):.2f} vs. {weekend_values.quantile(QUANTILE):.2f}, "
         f"Mann-Whitney p={p_value:.3g}, Rang-biseriale Korrelation={rank_biserial:.3f}"
     )
-weekend_days_df = bus_days_df[is_weekend]
 print(
     "Anteil Wochenend-Busstage:",
     round(float(is_weekend.mean()), 3),
@@ -248,37 +365,28 @@ print(
     f"\nKorrelation Tagesenergie ~ Zürcher Tagesmitteltemperatur: Pearson r={pearson[0]:.3f} "
     f"(R²={pearson[0] ** 2:.3f}), Spearman rho={spearman[0]:.3f}"
 )
-# Je Bus-Tag kann auch die Fahrtenzahl die Energie treiben: Temperatureffekt je Fahrt
+# Je Busstag kann auch die Fahrtenzahl die Energie treiben: Temperatureffekt je Fahrt
 pearson_missions = stats.pearsonr(temperature, bus_days_df["n_missions"])
 print(f"Korrelation Fahrten je Busstag ~ Temperatur: Pearson r={pearson_missions[0]:.3f}")
-energy_per_mission = energy / bus_days_df["n_missions"]
-pearson_per_mission = stats.pearsonr(temperature, energy_per_mission)
+pearson_per_mission = stats.pearsonr(temperature, energy / bus_days_df["n_missions"])
 print(f"Korrelation Energie je Fahrt ~ Temperatur: Pearson r={pearson_per_mission[0]:.3f}")
 
 # einfacher Fit Energie ~ Temperatur (linear und quadratisch), Residuen je Monat/Wochentag
 for degree in (1, 2):
     coefficients = np.polyfit(temperature, energy, degree)
-    fitted = np.polyval(coefficients, temperature)
-    residual = energy - fitted
-    r_squared = 1 - residual.var() / energy.var()
-    print(f"\nFit Energie ~ Temperatur (Grad {degree}): R²={r_squared:.3f}")
-    residual_by_month = residual.groupby(bus_days_df["month"]).agg(["mean", "std", "count"])
+    residual = energy - np.polyval(coefficients, temperature)
+    print(f"\nFit Energie ~ Temperatur (Grad {degree}): R²={1 - residual.var() / energy.var():.3f}")
     h_month = kruskal_with_effect(residual, bus_days_df["month"])
     h_weekday = kruskal_with_effect(residual, bus_days_df["weekday"])
     print(
         f"  Residuen ~ Monat: H={h_month[0]:.1f}, p={h_month[1]:.3g}, eta²_H={h_month[2]:.3f} | "
-        f"Residuen ~ Wochentag: H={h_weekday[0]:.1f}, p={h_weekday[1]:.3g}, eta²_H={h_weekday[2]:.3f}"
+        f"Residuen ~ Wochentag: H={h_weekday[0]:.1f}, p={h_weekday[1]:.3g}, "
+        f"eta²_H={h_weekday[2]:.3f}"
     )
-    if degree == 1:
-        print("  Mittleres Residuum je Monat [kWh]:")
-        print(residual_by_month.round(2).T.to_string())
-        residual_by_weekday = residual.groupby(bus_days_df["weekday"]).mean()
-        residual_by_weekday.index = WEEKDAY_NAMES
-        print("  Mittleres Residuum je Wochentag [kWh]:")
-        print(residual_by_weekday.round(2).to_string())
 
-# Anteil erklärter Varianz: Temperatur allein vs. + Wochentag vs. + Monat (OLS mit Dummys)
+
 def explained_variance(design: pd.DataFrame) -> float:
+    """Anteil erklärter Varianz der Tagesenergie (OLS mit Achsenabschnitt)."""
     matrix = np.column_stack([np.ones(len(design)), design.to_numpy(dtype=float)])
     coefficients, *_ = np.linalg.lstsq(matrix, energy.to_numpy(), rcond=None)
     residual = energy.to_numpy() - matrix @ coefficients
@@ -310,70 +418,53 @@ print(r2_table.round(3).to_string())
 
 # %% B0: Modell und Bootstrap-Layout (wie prepare_optimization_data.py)
 features = prepared_df[TRAINING_COLUMNS]
-targets = prepared_df[TARGET_COLUMN_NAME]
-model = train_mission_model(features, targets, dist=Gamma)
-order = np.argsort(missions_df["bus_day"].to_numpy(), kind="stable")
-# Busstag-IDs sind nach groupby sortiert; hier alle Busstage (auch ohne Wetter) verwenden
-all_bus_days_df = missions_df.groupby("bus_day").agg(
-    weekday=("weekday", "first"),
-    month=("month", "first"),
-    n_missions=("bus_day", "size"),
-)
-feature_values = features.to_numpy()[order]
-mission_counts = all_bus_days_df["n_missions"].to_numpy()
-bus_day_weekday = all_bus_days_df["weekday"].to_numpy()
-bus_day_month = all_bus_days_df["month"].to_numpy()
+model = train_mission_model(features, prepared_df[TARGET_COLUMN_NAME])
+mission_order = np.argsort(missions_df["bus_day"].to_numpy(), kind="stable")
+feature_values = features.to_numpy()[mission_order]
 print(f"\nModell trainiert, Laufzeit bisher {time.time() - start_time:.0f} s")
 
-# %% B1: Bootstrap-Varianten
+
+def run_variant(variant_name: str, year: int, seed: int, output_prefix: str) -> dict:
+    """Bootstrap einer Variante für ein Jahr; schreibt die q95-Tageswerte, gibt Kennzahlen zurück."""
+    dates = pd.date_range(f"{year}-01-01", f"{year}-12-31", freq="D")
+    daily_temperature_c = weather_mean_c.reindex(dates).to_numpy()
+    settings = dict(VARIANTS[variant_name])
+    constant_temperature = None
+    if settings.pop("use_annual_mean_temperature", False):
+        constant_temperature = float(daily_temperature_c.mean())
+    bootstrap = bootstrap_daily_energy(
+        model,
+        feature_values,
+        all_bus_days_df["n_missions"].to_numpy(),
+        all_bus_days_df["weekday"].to_numpy(),
+        all_bus_days_df["month"].to_numpy(),
+        dates,
+        daily_temperature_c,
+        np.random.default_rng(seed),
+        N_SAMPLES,
+        temperature_override_c=constant_temperature,
+        min_pool=MIN_POOL,
+        **settings,
+    )
+    q95 = np.quantile(bootstrap.daily_samples, QUANTILE, axis=1)
+    pd.DataFrame({"date": dates.strftime("%Y-%m-%d"), "energy_q95_kwh": q95}).to_csv(
+        DATASET_DIR / f"{output_prefix}.csv", index=False
+    )
+    print(f"{output_prefix}: fertig ({time.time() - start_time:.0f} s)")
+    return {
+        "mean_energy_kwh": bootstrap.daily_samples.mean(),
+        "mean_q95_kwh": q95.mean(),
+        "max_q95_kwh": q95.max(),
+        "fallback_dates": bootstrap.fallback_dates,
+    }
+
+
+# %% B1: Bootstrap-Varianten je Referenzjahr (Seed 42)
 summary_rows = []
 for year in REFERENCE_YEARS:
-    dates = pd.date_range(f"{year}-01-01", f"{year}-12-31", freq="D")
-    daily_temperature_c = weather_mean.reindex(dates).to_numpy()
-    for variant_name, variant_settings in VARIANTS.items():
-        settings = dict(variant_settings)
-        constant_temperature = None
-        if settings.pop("use_annual_mean_temperature", False):
-            constant_temperature = float(daily_temperature_c.mean())
-        rng = np.random.default_rng(SEED)  # gleicher Seed je Variante
-        bootstrap = bootstrap_daily_energy(
-            model,
-            feature_values,
-            mission_counts,
-            bus_day_weekday,
-            bus_day_month,
-            dates,
-            daily_temperature_c,
-            rng,
-            N_SAMPLES,
-            temperature_override_c=constant_temperature,
-            min_pool=MIN_POOL,
-            **settings,
-        )
-        samples = bootstrap.daily_samples
-        result_df = pd.DataFrame(
-            {
-                "date": dates.strftime("%Y-%m-%d"),
-                "energy_mean_kwh": samples.mean(axis=1),
-                "energy_q50_kwh": np.quantile(samples, 0.5, axis=1),
-                "energy_q90_kwh": np.quantile(samples, 0.9, axis=1),
-                "energy_q95_kwh": np.quantile(samples, QUANTILE, axis=1),
-                "energy_q100_kwh": samples.max(axis=1),
-            }
-        )
-        result_df["demand_kwh"] = result_df["energy_q95_kwh"]
-        result_df.to_csv(DATASET_DIR / f"analysis_bootstrap_{variant_name}_{year}.csv", index=False)
-        summary_rows.append(
-            {
-                "year": year,
-                "variant": variant_name,
-                "mean_energy_kwh": result_df["energy_mean_kwh"].mean(),
-                "mean_q95_kwh": result_df["energy_q95_kwh"].mean(),
-                "max_q95_kwh": result_df["energy_q95_kwh"].max(),
-                "fallback_dates": bootstrap.fallback_dates,
-            }
-        )
-        print(f"{year} {variant_name}: fertig ({time.time() - start_time:.0f} s)")
+    for variant_name in VARIANTS:
+        row = run_variant(variant_name, year, SEED, f"analysis_bootstrap_{variant_name}_{year}")
+        summary_rows.append({"year": year, "variant": variant_name, **row})
 
 summary_df = pd.DataFrame(summary_rows).set_index(["year", "variant"])
 current_df = summary_df.xs("current", level="variant")
@@ -382,61 +473,29 @@ for column in ("mean_energy_kwh", "mean_q95_kwh", "max_q95_kwh"):
         100 * (value / current_df.loc[year, column] - 1)
         for (year, _), value in summary_df[column].items()
     ]
-print("\n=== B: Bootstrap-Varianten (N=500 Designziehungen je Datum, Seed 42) ===")
+print(f"\n=== B: Bootstrap-Varianten (N={N_SAMPLES} Designziehungen je Datum, Seed {SEED}) ===")
 print(summary_df.round(2).to_string())
 print(
     "\nMIN_POOL-Fallback (Daten mit Pool < 10 Busstagen) je Jahr, Variante current:",
-    summary_df.xs("current", level="variant")["fallback_dates"].to_dict(),
+    current_df["fallback_dates"].to_dict(),
 )
 
 # %% B2: Seed-Replikate (Seed-Rauschen vs. Variantenunterschied)
-# Je Variante und Seed ein eigener Bootstrap für REPLICATE_YEAR; die Auswertung (mittel +- Std
-# über Seeds, Entscheidung > 2 Std) erfolgt in apps/power-optimization/analysis_influence_power.py.
-dates = pd.date_range(f"{REPLICATE_YEAR}-01-01", f"{REPLICATE_YEAR}-12-31", freq="D")
-daily_temperature_c = weather_mean.reindex(dates).to_numpy()
+# Je Variante und Seed ein eigener Bootstrap für REPLICATE_YEAR; die Auswertung der
+# Auslegungsleistung (Mittel +- Std über Seeds, Entscheidung > 2 Std) steht in
+# apps/power-optimization/analysis_optimization.py.
 replicate_rows = []
-for variant_name, variant_settings in VARIANTS.items():
+for variant_name in VARIANTS:
     for seed in REPLICATE_SEEDS:
-        settings = dict(variant_settings)
-        constant_temperature = None
-        if settings.pop("use_annual_mean_temperature", False):
-            constant_temperature = float(daily_temperature_c.mean())
-        bootstrap = bootstrap_daily_energy(
-            model,
-            feature_values,
-            mission_counts,
-            bus_day_weekday,
-            bus_day_month,
-            dates,
-            daily_temperature_c,
-            np.random.default_rng(seed),
-            N_SAMPLES,
-            temperature_override_c=constant_temperature,
-            min_pool=MIN_POOL,
-            **settings,
-        )
-        q95 = np.quantile(bootstrap.daily_samples, QUANTILE, axis=1)
-        pd.DataFrame({"date": dates.strftime("%Y-%m-%d"), "energy_q95_kwh": q95}).to_csv(
-            DATASET_DIR / f"analysis_seed_{variant_name}_{REPLICATE_YEAR}_seed{seed}.csv",
-            index=False,
-        )
-        replicate_rows.append(
-            {
-                "variant": variant_name,
-                "seed": seed,
-                "mean_energy_kwh": bootstrap.daily_samples.mean(),
-                "mean_q95_kwh": q95.mean(),
-                "max_q95_kwh": q95.max(),
-            }
-        )
-        print(f"B2 {variant_name} seed {seed}: fertig ({time.time() - start_time:.0f} s)")
-replicate_df = pd.DataFrame(replicate_rows)
-print(f"\n=== B2: Seed-Replikate {REPLICATE_YEAR} (mittel +- Std über {len(REPLICATE_SEEDS)} Seeds) ===")
+        prefix = f"analysis_seed_{variant_name}_{REPLICATE_YEAR}_seed{seed}"
+        row = run_variant(variant_name, REPLICATE_YEAR, seed, prefix)
+        replicate_rows.append({"variant": variant_name, "seed": seed, **row})
+print(f"\n=== B2: Seed-Replikate {REPLICATE_YEAR} (Mittel +- Std über {len(REPLICATE_SEEDS)} Seeds) ===")
 print(
-    replicate_df.groupby("variant", sort=False)[["mean_energy_kwh", "mean_q95_kwh", "max_q95_kwh"]]
+    pd.DataFrame(replicate_rows)
+    .groupby("variant", sort=False)[["mean_energy_kwh", "mean_q95_kwh", "max_q95_kwh"]]
     .agg(["mean", "std"])
     .round(2)
     .to_string()
 )
-
 print(f"\nGesamtlaufzeit: {time.time() - start_time:.0f} s")

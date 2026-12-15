@@ -1,336 +1,245 @@
-"""Ermittelt die kleinste konstante Ladeleistung eines Busdepot-Speichers für die Bedarfsprofile.
+"""Auslegung der Nachtladeleistung eines Busdepot-Speichers (Szenarioanalyse).
 
-Liest den Tagesbedarf jedes Referenzjahres aus
-``dataset/daily_demand_<year>.csv`` (geschrieben von
-``apps/energy-comsumption/scripts/prepare_optimization_data.py``) und führt
-``general.optimize_charging_power`` (Bisektion) sowie zum Vergleich
-``general.optimize_charging_power_iterative`` für jede Kombination aus Jahr × Kapazität ×
-Segmenten (und Faktor) aus. Die Auslegungsleistung ist das Maximum über die Jahre.
-Kombinationen mit Tagen, deren Segmentbedarf die Kapazität übersteigt, gelten als
-unzulässig („nicht machbar“). ``--segments k`` teilt jeden Tag in k Segmente
-(k − 1 Zwischenladungen, Standardanteile aus ``general.default_charging_shares``,
-gleiche Bedarfsanteile); ``--factors`` behält den alten optimistischen
-Kapazitätsfaktor zum Vergleich bei.
+Liest die Tagesbedarfsprofile der Referenzjahre aus ``dataset/daily_demand_<year>.csv``
+und die Evaluationssamples ``dataset/daily_demand_eval_samples_<year>.npy`` (beide
+geschrieben von ``apps/energy-comsumption/scripts/prepare_optimization_data.py``).
 
-Depot-Zwischenladung (Hamburger Referenz, nur Bisektion): ``--depot`` ersetzt die Segment-
-varianten durch Nachtladung (``--charging-hours`` h, Leistung gesucht) plus
-``--intermediate-count`` Zwischenladungen mit fester Leistung ``--intermediate-power``
-(Standard 150 kW) und Dauer ``--intermediate-hours`` je Ladung (zusätzlich zur Nachtladung).
+Für jede Kombination aus Kapazität × Nachtstunden × Zwischenladung (Anzahl, Dauer) ×
+Bedarfsquantil gilt:
+
+1. Je Referenzjahr wird mit ``optimize_night_power`` (Bisektion) die kleinste
+   Nachtleistung bestimmt, die den Bedarf des Quantils (Spalte ``energy_q<Q>_kwh``) deckt.
+   Die Auslegungsleistung ist das Maximum über die Jahre; ist ein Jahr unzulässig
+   (Segmentbedarf größer als die Kapazität, oder Defizit trotz voller Nachtladung),
+   ist die Kombination "nicht machbar".
+2. Die Auslegungsleistung wird mit ``evaluate_design`` gegen die unabhängigen
+   Evaluationssamples jedes Jahres geprüft: An wie vielen Tagen pro Jahr entsteht ein
+   Defizit, wenn der reale Bedarf zufällig ist? Berichtet wird das schlechteste Jahr.
+
+q100 ist das empirische Maximum der Designsamples (das 100-%-Quantil der
+Gamma-Verteilung ist unendlich) und hängt daher von der Anzahl der Samples ab.
+
+Die Zwischenladung (Hamburger Referenz) hat feste Leistung (Standard 150 kW) und kommt
+zusätzlich zur Nachtladung hinzu, je Bus und ohne Depotspitze.
+
+Ergebnis: ``dataset/results.csv`` (eine Zeile je Kombination) und drei Tabellen auf der
+Konsole.
 
 Beispiel::
 
-    uv run --no-active main.py --capacities 350 500 --segments 1 2 3 --years 1996 2022
-    uv run --no-active main.py --depot --capacities 500 --intermediate-count 0 1 2
+    uv run --no-active --all-packages python main.py
+    uv run --no-active --all-packages python main.py --capacities 780 --night-hours 8
 """
 
 import argparse
 import pathlib
-import re
+import time
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from general import (
-    StorageParams,
-    default_charging_shares,
-    depot_intermediate_params,
-    optimize_charging_power,
-    optimize_charging_power_iterative,
-)
+from general import DepotParams, evaluate_design, optimize_night_power
 
 # <repo-root>/dataset (main.py liegt in <repo-root>/apps/power-optimization)
 DATASET_DIR = pathlib.Path(__file__).resolve().parents[2] / "dataset"
+RESULTS_PATH = DATASET_DIR / "results.csv"
 
+REFERENCE_YEARS = [1996, 2010, 2022]
 CAPACITIES_KWH = [350.0, 500.0, 600.0, 780.0]
-FACTORS = [1.0]
-SEGMENTS = [1, 2, 3]
-INTERMEDIATE_POWER_KW = 150.0  # feste Leistung der Depot-Zwischenladung (Hamburg)
-INTERMEDIATE_HOURS = [0.5, 1.0, 2.0]
+NIGHT_HOURS = [4, 8, 12, 16]
 INTERMEDIATE_COUNTS = [0, 1, 2]
-EXTRA_CAPACITY_KWH = 0.0  # Platzhalter, nicht validiert
-CHARGING_HOURS = 8  # Platzhalter, nicht validiert
+INTERMEDIATE_HOURS = [0.5, 1.0, 2.0]
+INTERMEDIATE_POWER_KW = 150.0
+QUANTILES = [50, 90, 95, 100]  # Prozent; 100 = empirisches Maximum der Designsamples
+N_SYNTHETIC_YEARS = 1000
+EVALUATION_COLUMNS = [
+    "share_years_with_deficit",
+    "mean_deficit_days",
+    "p95_deficit_days",
+    "mean_unserved_kwh",
+    "max_deficit_kwh",
+]
 NOT_FEASIBLE = "nicht machbar"
+# Tabellen: Referenzfall für die Konsole
+TABLE_NIGHT_HOURS = 8
+TABLE_QUANTILE = 95
 
 
-def load_demand(years: list[int] | None = None) -> dict[int, pd.DataFrame]:
-    """Lädt die ``daily_demand_<year>.csv``-Dateien (alle oder nur ``years``), geschlüsselt nach Jahr.
-
-    Löst FileNotFoundError aus, wenn eine Datei (oder ein angefordertes Jahr) fehlt.
-    """
-    paths = {
-        int(match.group(1)): path
-        for path in DATASET_DIR.glob("daily_demand_*.csv")
-        if (match := re.fullmatch(r"daily_demand_(\d{4})\.csv", path.name))
-    }
-    if years is not None:
-        missing = [year for year in years if year not in paths]
-        if missing:
-            raise FileNotFoundError(
-                f"No daily_demand_<year>.csv in {DATASET_DIR} for years {missing}. Run "
-                "apps/energy-comsumption/scripts/prepare_optimization_data.py first."
-            )
-        paths = {year: paths[year] for year in years}
-    if not paths:
-        raise FileNotFoundError(
-            f"No daily_demand_<year>.csv found in {DATASET_DIR}. Run "
-            "apps/energy-comsumption/scripts/explore_weather_zurich.py and then "
-            "apps/energy-comsumption/scripts/prepare_optimization_data.py first."
-        )
-    return {
-        year: pd.read_csv(path, parse_dates=["date"]) for year, path in sorted(paths.items())
-    }
-
-
-def parse_args() -> argparse.Namespace:
-    """Liest die Kommandozeilenoptionen ein."""
-    parser = argparse.ArgumentParser(
-        description="Smallest constant charging power without storage deficit."
-    )
+def parse_args(argv=None) -> argparse.Namespace:
+    """Liest die Kommandozeilenoptionen (nur die variierten Größen) ein."""
+    parser = argparse.ArgumentParser(description="Smallest night charging power without deficit.")
     parser.add_argument("--capacities", type=float, nargs="+", default=CAPACITIES_KWH)
+    parser.add_argument("--night-hours", type=float, nargs="+", default=NIGHT_HOURS)
+    parser.add_argument("--intermediate-count", type=int, nargs="+", default=INTERMEDIATE_COUNTS)
+    parser.add_argument("--intermediate-hours", type=float, nargs="+", default=INTERMEDIATE_HOURS)
+    parser.add_argument("--intermediate-power", type=float, default=INTERMEDIATE_POWER_KW)
     parser.add_argument(
-        "--segments",
-        type=int,
-        nargs="+",
-        default=SEGMENTS,
-        help="Segmente k pro Tag (k - 1 Zwischenladungen), Standardanteile",
+        "--quantiles", type=int, nargs="+", default=QUANTILES, help="in percent, 100 = maximum"
     )
-    parser.add_argument(
-        "--factors",
-        type=float,
-        nargs="+",
-        default=FACTORS,
-        help="optimistische Kapazitaetsfaktoren (>= 1), nur zum Vergleich",
-    )
-    parser.add_argument("--extra-capacity", type=float, default=EXTRA_CAPACITY_KWH)
-    parser.add_argument(
-        "--charging-hours",
-        type=int,
-        default=CHARGING_HOURS,
-        help="charge at full power during the first N hours of the day (0..24)",
-    )
-    parser.add_argument(
-        "--years",
-        type=int,
-        nargs="+",
-        default=None,
-        help="reference years to use (default: all daily_demand_<year>.csv files)",
-    )
-    parser.add_argument(
-        "--depot",
-        action="store_true",
-        help="Depot-Zwischenladung: Nachtladung (--charging-hours) plus feste Zwischenladungen",
-    )
-    parser.add_argument(
-        "--intermediate-power",
-        type=float,
-        default=INTERMEDIATE_POWER_KW,
-        help="feste Leistung der Zwischenladung in kW (nur mit --depot)",
-    )
-    parser.add_argument(
-        "--intermediate-hours",
-        type=float,
-        nargs="+",
-        default=INTERMEDIATE_HOURS,
-        help="Dauer je Zwischenladung in h, zusaetzlich zur Nachtladung (nur mit --depot)",
-    )
-    parser.add_argument(
-        "--intermediate-count",
-        type=int,
-        nargs="+",
-        default=INTERMEDIATE_COUNTS,
-        help="Anzahl Zwischenladungen pro Tag (nur mit --depot)",
-    )
-    parser.add_argument("--plot-capacity", type=float, default=None)
-    parser.add_argument("--plot-segments", type=int, default=None)
-    parser.add_argument("--plot-factor", type=float, default=None)
-    return parser.parse_args()
+    parser.add_argument("--years", type=int, nargs="+", default=REFERENCE_YEARS)
+    parser.add_argument("--n-years", type=int, default=N_SYNTHETIC_YEARS)
+    return parser.parse_args(argv)
 
 
-def _fmt_power(value: float) -> str:
-    return NOT_FEASIBLE if np.isnan(value) else f"{value:.1f}"
+def load_demand(years: list[int], quantiles: list[int]) -> tuple[dict, dict]:
+    """Lädt je Jahr die Quantilprofile (DataFrame) und die Evaluationssamples (Array)."""
+    demand_by_year = {}
+    eval_samples_by_year = {}
+    for year in years:
+        csv_path = DATASET_DIR / f"daily_demand_{year}.csv"
+        samples_path = DATASET_DIR / f"daily_demand_eval_samples_{year}.npy"
+        for path in (csv_path, samples_path):
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"{path} not found. Run apps/energy-comsumption/scripts/"
+                    "prepare_optimization_data.py first."
+                )
+        demand_by_year[year] = pd.read_csv(csv_path)
+        eval_samples_by_year[year] = np.load(samples_path)
+        assert len(demand_by_year[year]) == len(eval_samples_by_year[year]), "CSV/samples mismatch"
+        for quantile in quantiles:
+            if f"energy_q{quantile}_kwh" not in demand_by_year[year]:
+                raise ValueError(f"column energy_q{quantile}_kwh missing in {csv_path}")
+    return demand_by_year, eval_samples_by_year
 
 
-def run_depot(args, demand_by_year: dict[int, pd.DataFrame]) -> None:
-    """Depotmodus: Nachtleistung je Kapazität × Zwischenladungen × Dauer (nur Bisektion).
-
-    Für 0 Zwischenladungen ist die Dauer ohne Bedeutung (eine Zeile). Die Auslegungs-
-    leistung ist das Maximum über die Jahre; Kombinationen mit Defizit trotz maximaler
-    Nachtladung gelten als „nicht machbar“.
-    """
-    years = list(demand_by_year)
+def intermediate_variants(args) -> list[tuple[int, float]]:
+    """Varianten (Anzahl, Dauer in h) der Zwischenladung; bei Anzahl 0 ist die Dauer 0."""
     variants = []
-    for n in args.intermediate_count:
-        for t in [None] if n == 0 else args.intermediate_hours:
-            if (n, t) not in variants:
-                variants.append((n, t))
-    rows = []
-    for capacity in args.capacities:
-        for n, t in variants:
-            params = depot_intermediate_params(
-                capacity,
-                args.charging_hours,
-                n,
-                t if t is not None else 1.0,
-                args.intermediate_power,
-                args.extra_capacity,
-            )
-            results = {
-                y: optimize_charging_power(demand_by_year[y]["demand_kwh"].to_numpy(), params)
-                for y in years
-            }
-            powers = np.array([results[y].power_kw for y in years])
-            feasible = all(results[y].feasible for y in years)
-            row = {"capacity_kwh": capacity, "n_inter": n, "t_inter_h": "-" if t is None else t}
-            for y in years:
-                row[f"P_night_{y}"] = _fmt_power(results[y].power_kw)
-            row["design_kw"] = _fmt_power(float(np.max(powers)) if feasible else float("nan"))
-            row["infeasible_days_max"] = max(len(results[y].infeasible_days) for y in years)
-            rows.append(row)
-    print(
-        f"Depot: Nachtladung {args.charging_hours} h, Zwischenladung {args.intermediate_power:g} kW "
-        "(je Bus, ohne Depotspitze)"
-    )
-    print(pd.DataFrame(rows).to_string(index=False))
+    for count in args.intermediate_count:
+        for hours in [0.0] if count == 0 else args.intermediate_hours:
+            if (count, hours) not in variants:
+                variants.append((count, hours))
+    return variants
 
 
-def main():
-    """Führt alle Kombinationen aus, gibt die Übersichtstabelle aus und liefert die Abbildungen.
-
-    ``--charging-hours N`` lädt in den Stunden 0..N-1 jedes Tages mit voller Leistung.
-    Ohne ``--plot-capacity/--plot-segments/--plot-factor`` zeigt der Speicherplot je
-    Kapazität die kleinste zulässige Variante (wenigste Segmente, dann kleinster
-    Faktor) im Auslegungsjahr.
-    """
-    args = parse_args()
-    if not 0 <= args.charging_hours <= 24:
-        raise ValueError("--charging-hours must be within [0, 24]")
-    profile = [1.0] * args.charging_hours + [0.0] * (24 - args.charging_hours)
-
-    demand_by_year = load_demand(args.years)
+def run_combination(
+    params: DepotParams, quantile: int, demand_by_year, eval_samples_by_year, n_years
+) -> dict:
+    """Eine Ergebniszeile: Leistung je Jahr, Auslegungsleistung, Auswertung (schlechtestes Jahr)."""
     years = list(demand_by_year)
-    if args.depot:
-        run_depot(args, demand_by_year)
-        return []
-    variants = [(k, f) for k in args.segments for f in args.factors]  # (Segmente, Faktor)
-    runs = {}  # (Kapazität, Segmente, Faktor) -> Parameter, Bisektion je Jahr, Auslegung
-    rows = []
-    for capacity in args.capacities:
-        for segments, factor in variants:
-            params = StorageParams(
-                capacity_kwh=capacity,
-                extra_capacity_kwh=args.extra_capacity,
-                charging_profile=profile,
-                intermediate_charging_factor=factor,
-                charging_shares=default_charging_shares(segments),
-            )
-            bis = {}
-            ite = {}
-            for year, df in demand_by_year.items():
-                demand = df["demand_kwh"].to_numpy()
-                bis[year] = optimize_charging_power(demand, params)
-                ite[year] = optimize_charging_power_iterative(demand, params)
+    results = {}
+    for year in years:
+        demand_kwh = demand_by_year[year][f"energy_q{quantile}_kwh"].to_numpy()
+        results[year] = optimize_night_power(demand_kwh, params)
+    powers = np.array([results[year].power_kw for year in years])
+    feasible = all(results[year].feasible for year in years)
 
-            powers = np.array([bis[y].power_kw for y in years])
-            iter_powers = np.array([ite[y].power_kw for y in years])
-            n_infeasible = max(len(bis[y].infeasible_days) for y in years)
-            feasible = n_infeasible == 0
-            design = float(np.max(powers)) if feasible else float("nan")
-            design_year = years[int(np.argmax(powers))] if feasible else None
-            runs[(capacity, segments, factor)] = {
-                "params": params,
-                "bisection": bis,
-                "design": design,
-                "design_year": design_year,
-            }
-            row = {
-                "capacity_kwh": capacity,
-                "segments": segments,
-                "factor": factor,
-                "c_eff_kwh": params.total_capacity_kwh,
-            }
-            for y in years:
-                row[f"P_{y}"] = _fmt_power(bis[y].power_kw)
-            row["design_kw"] = _fmt_power(design)
-            row["design_year"] = design_year if feasible else "-"
-            row["iterative_design_kw"] = _fmt_power(
-                float(np.max(iter_powers)) if feasible else float("nan")
-            )
-            row["infeasible_days_max"] = n_infeasible if n_infeasible else 0
-            row["_design"] = design
-            rows.append(row)
-    table = pd.DataFrame(rows)
-    print(table.drop(columns="_design").to_string(index=False))
-
-    if (
-        args.plot_capacity is not None
-        or args.plot_segments is not None
-        or args.plot_factor is not None
-    ):
-        capacities = [args.plot_capacity] if args.plot_capacity is not None else args.capacities
-        segs = [args.plot_segments] if args.plot_segments is not None else args.segments
-        factors = [args.plot_factor] if args.plot_factor is not None else args.factors
-        combos = [
-            (c, k, f) for c in capacities for k in segs for f in factors if (c, k, f) in runs
+    row = {f"power_kw_{year}": results[year].power_kw for year in years}
+    row["feasible"] = feasible
+    row["n_infeasible_days"] = max(len(results[year].infeasible_days) for year in years)
+    row["design_power_kw"] = float(np.max(powers)) if feasible else float("nan")
+    row["design_year"] = years[int(np.argmax(powers))] if feasible else None
+    if feasible:
+        evaluations = [
+            evaluate_design(row["design_power_kw"], params, eval_samples_by_year[year], n_years)
+            for year in years
         ]
-        if not combos:
-            raise ValueError(
-                "--plot-capacity/--plot-segments/--plot-factor not among the computed combinations"
-            )
-    else:
-        combos = []
-        for capacity in args.capacities:
-            ok = [v for v in variants if not np.isnan(runs[(capacity, *v)]["design"])]
-            if ok:
-                combos.append((capacity, *min(ok)))
+        for column in EVALUATION_COLUMNS:
+            row[column] = max(evaluation[column] for evaluation in evaluations)
+    return row
 
-    figures = []
-    if combos:
-        fig, axes = plt.subplots(
-            len(combos), 1, figsize=(10, 3.2 * len(combos)), sharex=True, squeeze=False
-        )
-        for ax, (capacity, segments, factor) in zip(axes[:, 0], combos):
-            run = runs[(capacity, segments, factor)]
-            year = run["design_year"]
-            label = f"C={capacity:g} kWh, {segments} segment(s), factor {factor:g}"
-            if year is None:
-                ax.set_title(f"{label}: {NOT_FEASIBLE}")
-                continue
-            sim = run["bisection"][year].simulation
-            df = demand_by_year[year]
-            day = df["date"].dt.day_of_year
-            ax.plot(day, df["demand_kwh"], color="grey", alpha=0.6, label="Demand")
-            ax.plot(day, sim.start_storage_kwh, label="Storage start of day")
-            ax.plot(day, sim.end_storage_kwh, label="Storage end of day")
-            ax.axhline(run["params"].total_capacity_kwh, color="r", linestyle="--", label="C_eff")
-            ax.set_ylabel("kWh")
-            ax.set_title(f"{label}, year {year}: {run['design']:.1f} kW")
-            ax.legend(loc="best", fontsize="small")
-        axes[-1, 0].set_xlabel("Day of year")
-        fig.tight_layout()
-        figures.append(fig)
 
-    grid = table.pivot(index="capacity_kwh", columns=["segments", "factor"], values="_design")
-    grid = grid.reindex(index=args.capacities, columns=pd.MultiIndex.from_tuples(variants))
-    fig_h, ax = plt.subplots(figsize=(1.6 * len(variants) + 3, 1.0 * len(args.capacities) + 2))
-    image = ax.imshow(grid.to_numpy(dtype=float), cmap="viridis_r", aspect="auto")
-    ax.set_xticks(
-        range(len(variants)),
-        [f"k={k}" + (f", x{f:g}" if f != 1 else "") for k, f in variants],
+def run_scenarios(args) -> pd.DataFrame:
+    """Führt alle Kombinationen aus; eine Ergebniszeile je Kombination."""
+    demand_by_year, eval_samples_by_year = load_demand(args.years, args.quantiles)
+    rows = []
+    start_time = time.time()
+    for capacity in args.capacities:
+        for night_hours in args.night_hours:
+            for count, hours in intermediate_variants(args):
+                params = DepotParams(capacity, night_hours, count, hours, args.intermediate_power)
+                for quantile in args.quantiles:
+                    row = {
+                        "capacity_kwh": capacity,
+                        "night_hours": night_hours,
+                        "intermediate_count": count,
+                        "intermediate_hours": hours,
+                        "quantile": quantile,
+                    }
+                    row.update(
+                        run_combination(
+                            params, quantile, demand_by_year, eval_samples_by_year, args.n_years
+                        )
+                    )
+                    rows.append(row)
+            elapsed_seconds = time.time() - start_time
+            print(f"C={capacity:g} kWh, {night_hours:g} h Nacht fertig ({elapsed_seconds:.0f} s)")
+    return pd.DataFrame(rows)
+
+
+def variant_label(row: pd.Series) -> str:
+    """Kurzbezeichnung der Zwischenladungsvariante einer Ergebniszeile."""
+    if row["intermediate_count"] == 0:
+        return "n=0"
+    return f"n={row['intermediate_count']}, t={row['intermediate_hours']:g}h"
+
+
+def capacity_label(row: pd.Series) -> str:
+    return f"C={row['capacity_kwh']:g}"
+
+
+def print_table(title: str, selection: pd.DataFrame, row_label, column_label, cell) -> None:
+    """Druckt eine Tabelle aus den Zeilen ``selection``.
+
+    ``row_label``, ``column_label`` und ``cell`` bilden je eine Ergebniszeile auf den
+    Zeilentitel, den Spaltentitel bzw. den Zellentext ab. Nicht machbare Fälle zeigen
+    "nicht machbar".
+    """
+    print(f"\n{title}")
+    table = {}
+    for _, row in selection.iterrows():
+        text = cell(row) if row["feasible"] else NOT_FEASIBLE
+        table.setdefault(row_label(row), {})[column_label(row)] = text
+    print(pd.DataFrame(table).T.to_string())
+
+
+def print_tables(results: pd.DataFrame, night_hours: float) -> None:
+    """Die drei Konsolentabellen für ``night_hours`` Nachtladung."""
+    night = results[results["night_hours"] == night_hours]
+    reference = night[night["quantile"] == TABLE_QUANTILE]
+    print_table(
+        f"(a) Auslegungsleistung [kW] (Maximum über die Jahre, Jahr in Klammern), "
+        f"{night_hours:g} h Nacht, q{TABLE_QUANTILE}",
+        reference,
+        capacity_label,
+        variant_label,
+        lambda row: f"{row['design_power_kw']:.1f} ({int(row['design_year'])})",
     )
-    ax.set_yticks(range(len(args.capacities)), [f"{c:g}" for c in args.capacities])
-    ax.set_xlabel("Segments k (and optimistic capacity factor)")
-    ax.set_ylabel("Capacity [kWh]")
-    for i, c in enumerate(args.capacities):
-        for j, v in enumerate(variants):
-            value = grid.loc[c, v]
-            ax.text(j, i, "n/a" if np.isnan(value) else f"{value:.1f}", ha="center", va="center")
-    fig_h.colorbar(image, ax=ax, label="Design power [kW]")
-    ax.set_title("Design power (max over years, n/a = not feasible)")
-    fig_h.tight_layout()
-    figures.append(fig_h)
-    return figures
+    print_table(
+        f"(b) Wert der Sicherheitszuschläge, {night_hours:g} h Nacht: Auslegungsleistung [kW] / "
+        "mittlere Defizittage je Jahr (schlechtestes Jahr)",
+        night,
+        lambda row: f"{capacity_label(row)}, {variant_label(row)}",
+        lambda row: f"q{int(row['quantile'])}",
+        lambda row: f"{row['design_power_kw']:.1f} / {row['mean_deficit_days']:.2f}",
+    )
+    print_table(
+        f"(c) Defizitkennzahlen, {night_hours:g} h Nacht, q{TABLE_QUANTILE}: Defizittage je Jahr / "
+        "Anteil Jahre mit Defizit / ungedeckte kWh je Jahr",
+        reference,
+        capacity_label,
+        variant_label,
+        lambda row: (
+            f"{row['mean_deficit_days']:.2f} / {row['share_years_with_deficit']:.2f} / "
+            f"{row['mean_unserved_kwh']:.1f}"
+        ),
+    )
+
+
+def main(argv=None) -> pd.DataFrame:
+    args = parse_args(argv)
+    start_time = time.time()
+    results = run_scenarios(args)
+    results.to_csv(RESULTS_PATH, index=False)
+    print("Wrote", RESULTS_PATH)
+
+    night_hours = args.night_hours[0]
+    if TABLE_NIGHT_HOURS in args.night_hours:
+        night_hours = TABLE_NIGHT_HOURS
+    print_tables(results, night_hours)
+    print(f"\nRuntime: {time.time() - start_time:.0f} s")
+    return results
 
 
 if __name__ == "__main__":
     main()
-    plt.show()

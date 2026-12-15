@@ -1,238 +1,265 @@
-"""Tests für das Busdepot-Speichermodell in general.optimization."""
+"""Tests für das Depotmodell in general.optimization (Handrechnungen, Bisektion, Validierung).
+
+Die Handrechnungen mit Zwischenladung verwenden durchgehend dieselben Zahlen: Nachtladung
+10 h (also ``P * 10`` kWh pro Nacht) und Zwischenladung 150 kW * 0,2 h = 30 kWh fest.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from general.optimization import (
-    StorageParams,
-    optimize_charging_power,
-    optimize_charging_power_iterative,
-    simulate_storage,
-)
+from general import DepotParams, optimize_night_power, simulate_storage
 
-TOL = 1e-6
-H = 8.0  # Summe des Standard-Ladeprofils
-
-# 10, 100, 10, 10, 10 mit h = 1: mean/h = 28 ist unzulässig, das Minimum ist 55,
-# die iterative Regel springt auf 82.
-ONE_HOUR = (1.0,) + (0.0,) * 23
-OVERSHOOT_DEMAND = [10.0, 100.0, 10.0, 10.0, 10.0]
+TOLERANCE_KW = 1e-5
+DEFICIT_TOLERANCE_KWH = 1e-9
 
 
-def params(capacity=1e6, **kw):
-    return StorageParams(capacity_kwh=capacity, **kw)
+def depot(capacity_kwh=100.0, intermediate_count=1, night_hours=10) -> DepotParams:
+    """Standardfall der Handrechnungen: 10 h Nacht, 30 kWh je Zwischenladung."""
+    return DepotParams(capacity_kwh, night_hours, intermediate_count, 0.2, 150.0)
 
 
-def is_feasible(demand, power, p, start_index=None):
-    sim = simulate_storage(demand, power, p, start_index=start_index)
-    return sim.max_deficit_kwh <= 1e-9
+def reference_deficits(demand, night_power_kw, params: DepotParams) -> np.ndarray:
+    """Unabhängige Referenzsimulation (Tagesdefizite, Start am Tag mit minimalem Bedarf)."""
+    demand = np.asarray(demand, dtype=float)
+    deficits = np.zeros(demand.size)
+    storage_kwh = 0.0
+    for day in np.roll(np.arange(demand.size), -int(np.argmin(demand))):
+        for segment in range(params.number_of_segments):
+            if segment == 0:
+                charge_kwh = night_power_kw * params.night_hours
+            else:
+                charge_kwh = params.intermediate_power_kw * params.intermediate_hours
+            start_kwh = min(params.capacity_kwh, storage_kwh + charge_kwh)
+            segment_demand_kwh = demand[day] / params.number_of_segments
+            deficits[day] += max(0.0, segment_demand_kwh - start_kwh)
+            storage_kwh = max(0.0, start_kwh - segment_demand_kwh)
+    return deficits
 
 
-def random_series(seed, n=40):
-    rng = np.random.default_rng(seed)
-    return rng.uniform(5.0, 100.0, size=n)
+def assert_minimal(demand, params: DepotParams, result) -> None:
+    """Kein Defizit bei P, aber Defizit knapp darunter (falls P > 0)."""
+    assert result.feasible
+    at_power = simulate_storage(demand, result.power_kw, params)
+    assert at_power.max_deficit_kwh <= DEFICIT_TOLERANCE_KWH
+    if result.power_kw > 0:
+        slightly_less = simulate_storage(demand, result.power_kw * (1 - 1e-4), params)
+        assert slightly_less.max_deficit_kwh > DEFICIT_TOLERANCE_KWH
 
 
-# 1. simulate_storage von Hand -------------------------------------------------
+# 1. Speicherregel von Hand (ein Segment) -----------------------------------------
 
-DEMAND = [30.0, 10.0, 50.0, 20.0]  # P = 5 kW, h = 8 -> 40 kWh/Tag, C = 45
-
-
-def test_simulate_default_start_is_argmin():
-    sim = simulate_storage(DEMAND, 5.0, params(45.0))
-    np.testing.assert_array_equal(sim.order, [1, 2, 3, 0])
-    np.testing.assert_allclose(sim.start_storage_kwh, [45, 40, 45, 40])
-    np.testing.assert_allclose(sim.deficit_kwh, [0, 0, 5, 0])
-    np.testing.assert_allclose(sim.end_storage_kwh, [15, 30, 0, 20])
-    assert sim.max_deficit_kwh == pytest.approx(5.0)
+DEMAND = [30.0, 10.0, 50.0, 20.0]  # P = 5 kW, 8 h -> 40 kWh pro Nacht, C = 45
 
 
-def test_simulate_start_index_zero():
-    sim = simulate_storage(DEMAND, 5.0, params(45.0), start_index=0)
-    np.testing.assert_array_equal(sim.order, [0, 1, 2, 3])
-    np.testing.assert_allclose(sim.start_storage_kwh, [40, 45, 45, 40])
-    np.testing.assert_allclose(sim.deficit_kwh, [0, 0, 5, 0])
-    np.testing.assert_allclose(sim.end_storage_kwh, [10, 35, 0, 20])
+def test_simulation_starts_at_minimum_demand_and_wraps():
+    simulation = simulate_storage(DEMAND, 5.0, DepotParams(45.0, 8))
+    np.testing.assert_array_equal(simulation.order, [1, 2, 3, 0])
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[:, 0], [45, 40, 45, 40])
+    np.testing.assert_allclose(simulation.deficit_kwh, [0, 0, 5, 0])
+    np.testing.assert_allclose(simulation.segment_end_storage_kwh[:, 0], [15, 30, 0, 20])
+    assert simulation.max_deficit_kwh == pytest.approx(5.0)
 
 
-def test_simulate_start_index_rotation_wraps():
-    sim = simulate_storage(DEMAND, 5.0, params(45.0), start_index=2)
-    np.testing.assert_array_equal(sim.order, [2, 3, 0, 1])
-    np.testing.assert_allclose(sim.start_storage_kwh, [45, 45, 40, 40])
-    np.testing.assert_allclose(sim.deficit_kwh, [0, 0, 10, 0])
-    np.testing.assert_allclose(sim.end_storage_kwh, [15, 35, 0, 20])
+def test_simulation_capacity_clips_storage():
+    simulation = simulate_storage([10.0, 10.0, 10.0], 100.0, DepotParams(25.0, 8))
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[:, 0], [25, 25, 25])
+    np.testing.assert_allclose(simulation.segment_end_storage_kwh[:, 0], [15, 15, 15])
+    assert simulation.max_deficit_kwh == 0.0
 
 
-def test_simulate_capacity_clips_start_storage():
-    sim = simulate_storage([10.0, 10.0, 10.0], 100.0, params(25.0))
-    np.testing.assert_allclose(sim.start_storage_kwh, [25, 25, 25])
-    np.testing.assert_allclose(sim.end_storage_kwh, [15, 15, 15])
-    assert sim.max_deficit_kwh == 0.0
+def test_night_hours_scale_the_nightly_charge():
+    simulation = simulate_storage([10.0, 10.0], 5.0, DepotParams(1e6, 4))  # 20 kWh pro Nacht
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[:, 0], [20, 30])
+    np.testing.assert_allclose(simulation.segment_end_storage_kwh[:, 0], [10, 20])
 
 
-def test_simulate_uses_factor_and_extra_capacity():
-    # C_eff = 20 * 2 + 5 = 45
-    p = params(20.0, intermediate_charging_factor=2.0, extra_capacity_kwh=5.0)
-    assert p.total_capacity_kwh == pytest.approx(45.0)
-    sim = simulate_storage(DEMAND, 5.0, p)
-    np.testing.assert_allclose(sim.start_storage_kwh, [45, 40, 45, 40])
+# 2. Bisektion ohne Zwischenladung ------------------------------------------------
 
 
-def test_simulate_charging_profile_hours():
-    prof = (0.5,) * 8 + (0.0,) * 16  # h = 4
-    p = params(1e6, charging_profile=prof)
-    assert p.effective_hours == pytest.approx(4.0)
-    sim = simulate_storage([10.0, 10.0], 5.0, p)  # 20 kWh/Tag
-    np.testing.assert_allclose(sim.start_storage_kwh, [20, 30])
-    np.testing.assert_allclose(sim.end_storage_kwh, [10, 20])
+def test_constant_demand_power_is_demand_over_hours():
+    result = optimize_night_power([100.0] * 10, DepotParams(100.0, 8))
+    assert result.feasible
+    assert result.power_kw == pytest.approx(100.0 / 8, abs=TOLERANCE_KW)
 
 
-# 2. konstanter Bedarf ----------------------------------------------------------
-
-
-@pytest.mark.parametrize("solver", [optimize_charging_power, optimize_charging_power_iterative])
-def test_constant_demand_power_is_demand_over_hours(solver):
-    res = solver([100.0] * 10, params(100.0))
-    assert res.feasible and res.converged
-    assert res.power_kw == pytest.approx(100.0 / H)
-    assert res.simulation.max_deficit_kwh <= 1e-9
-
-
-# 3. Bisektion: Zulässigkeit und Minimalität ---------------------------------------
-
-
-def test_bisection_feasible_and_minimal():
-    demand = OVERSHOOT_DEMAND
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    res = optimize_charging_power(demand, p, tol_kw=TOL)
-    assert res.converged
-    assert res.power_kw == pytest.approx(55.0, abs=2 * TOL)
-    assert is_feasible(demand, res.power_kw, p)
-    assert not is_feasible(demand, res.power_kw - TOL, p)
+def test_bisection_minimum_with_peak_day():
+    # Bedarf 10, 100, 10, 10, 10 bei 1 h: Tag 0 lädt schon für Tag 1, das Minimum ist 55 kW
+    # (mean / h = 28 kW wäre zu wenig).
+    demand = [10.0, 100.0, 10.0, 10.0, 10.0]
+    params = DepotParams(1000.0, 1)
+    result = optimize_night_power(demand, params)
+    assert result.power_kw == pytest.approx(55.0, abs=TOLERANCE_KW)
+    assert_minimal(demand, params, result)
 
 
 @pytest.mark.parametrize("seed", range(5))
-def test_bisection_feasible_and_minimal_random(seed):
-    demand = random_series(seed)
-    p = params(float(demand.max()) * 3)
-    res = optimize_charging_power(demand, p, tol_kw=TOL)
-    assert res.feasible
-    assert is_feasible(demand, res.power_kw, p)
-    assert res.simulation.max_deficit_kwh <= 1e-9
-    if res.power_kw > demand.mean() / H + TOL:  # nicht der frühe Rückgabezweig
-        assert not is_feasible(demand, res.power_kw - TOL, p)
-
-
-# 4. Bisektion <= Iteration ---------------------------------------------------
-
-
-@pytest.mark.parametrize("seed", range(8))
-def test_bisection_not_worse_than_iterative(seed):
-    demand = random_series(seed, n=30)
-    p = params(float(demand.max()) * 2)
-    bis = optimize_charging_power(demand, p, tol_kw=TOL)
-    it = optimize_charging_power_iterative(demand, p)
-    assert it.converged and it.feasible
-    assert is_feasible(demand, it.power_kw, p)
-    assert bis.power_kw <= it.power_kw + TOL
-
-
-# 5. unzulässige Tage ----------------------------------------------------------
-
-
-@pytest.mark.parametrize("solver", [optimize_charging_power, optimize_charging_power_iterative])
-def test_demand_above_capacity_is_infeasible(solver):
-    demand = [10.0, 200.0, 10.0, 150.0]
-    res = solver(demand, params(100.0))
-    assert res.feasible is False
-    assert np.isnan(res.power_kw)
-    np.testing.assert_array_equal(res.infeasible_days, [1, 3])
-    assert res.simulation is None
-
-
-def test_factor_makes_infeasible_case_feasible():
-    demand = [10.0, 200.0, 10.0, 150.0]
-    assert not optimize_charging_power(demand, params(100.0)).feasible
-    res = optimize_charging_power(demand, params(100.0, intermediate_charging_factor=2.0))
-    assert res.feasible
-    assert res.infeasible_days.size == 0
-    assert np.isfinite(res.power_kw)
-
-
-def test_extra_capacity_makes_infeasible_case_feasible():
-    demand = [10.0, 200.0, 10.0]
-    assert not optimize_charging_power(demand, params(100.0)).feasible
-    assert optimize_charging_power(demand, params(100.0, extra_capacity_kwh=100.0)).feasible
-
-
-def test_demand_equal_capacity_is_feasible():
-    res = optimize_charging_power([10.0, 100.0, 10.0], params(100.0))
-    assert res.feasible
-
-
-# 6. Monotonie in der Kapazität -------------------------------------------------
+def test_bisection_is_minimal_for_random_demand(seed):
+    demand = np.random.default_rng(seed).uniform(5.0, 100.0, size=40)
+    params = DepotParams(float(demand.max()) * 3, 8)
+    assert_minimal(demand, params, optimize_night_power(demand, params))
 
 
 @pytest.mark.parametrize("seed", range(5))
 def test_larger_capacity_never_increases_power(seed):
-    demand = random_series(seed)
-    dmax = float(demand.max())
+    demand = np.random.default_rng(seed).uniform(5.0, 100.0, size=40)
     powers = [
-        optimize_charging_power(demand, params(dmax * k), tol_kw=TOL).power_kw
-        for k in (1.0, 1.5, 2.0, 4.0, 20.0)
+        optimize_night_power(demand, DepotParams(float(demand.max()) * factor, 8)).power_kw
+        for factor in (1.0, 1.5, 2.0, 4.0, 20.0)
     ]
-    assert all(b <= a + 2 * TOL for a, b in zip(powers, powers[1:]))
+    assert all(later <= earlier + TOLERANCE_KW for earlier, later in zip(powers, powers[1:]))
+
+
+# 3. Handgerechnete Beispiele mit Zwischenladung ----------------------------------
+
+
+def test_example_one_intermediate_charge_constant_demand():
+    # C = 100, drei Tage je 40 kWh, Segmentbedarf 20 kWh. Tag 0 startet leer: Segment 0
+    # braucht 10 * P >= 20, also P = 2. Danach reicht die feste Ladung (30 kWh) für Segment 1.
+    demand = [40.0, 40.0, 40.0]
+    result = optimize_night_power(demand, depot())
+    assert result.power_kw == pytest.approx(2.0, abs=TOLERANCE_KW)
+
+    simulation = simulate_storage(demand, 2.0, depot())
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[0], [20.0, 30.0])
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[1], [30.0, 40.0])
+    np.testing.assert_allclose(simulation.segment_end_storage_kwh[0], [0.0, 10.0])
+    assert simulation.max_deficit_kwh == 0.0
+    assert_minimal(demand, depot(), result)
+
+
+def test_example_night_carry_over_is_needed_for_intermediate_segment():
+    # C = 100, Tagesbedarf 100, Segmentbedarf 50, feste Ladung 30. Segment 1 braucht
+    # Rest(Segment 0) + 30 >= 50, also Rest >= 20, also Start Segment 0 >= 70: P = 7 (nicht 5).
+    demand = [100.0, 100.0, 100.0]
+    result = optimize_night_power(demand, depot())
+    assert result.power_kw == pytest.approx(7.0, abs=TOLERANCE_KW)
+
+    simulation = simulate_storage(demand, 7.0, depot())
+    for day in range(3):
+        np.testing.assert_allclose(simulation.segment_start_storage_kwh[day], [70.0, 50.0])
+        np.testing.assert_allclose(simulation.segment_end_storage_kwh[day], [20.0, 0.0])
+    # Mit P = 5 reicht Segment 0, Segment 1 nicht: 20 kWh Defizit an Tag 0
+    too_little = simulate_storage(demand, 5.0, depot())
+    np.testing.assert_allclose(too_little.segment_deficit_kwh[0], [0.0, 20.0])
+    assert_minimal(demand, depot(), result)
+
+
+def test_example_two_intermediate_charges_carry_over_across_segments():
+    # C = 100, Tagesbedarf 120, Segmentbedarf 40 (k = 3), feste Ladung 30.
+    # Segment 2: Rest1 + 30 >= 40 -> Rest1 >= 10. Segment 1: Rest0 + 30 >= 40 + 10 -> Rest0 >= 20.
+    # Segment 0: 10 * P >= 40 + 20 -> P = 6.
+    demand = [120.0, 120.0, 120.0]
+    params = depot(intermediate_count=2)
+    result = optimize_night_power(demand, params)
+    assert result.power_kw == pytest.approx(6.0, abs=TOLERANCE_KW)
+
+    simulation = simulate_storage(demand, 6.0, params)
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[0], [60.0, 50.0, 40.0])
+    np.testing.assert_allclose(simulation.segment_end_storage_kwh[0], [20.0, 10.0, 0.0])
+    assert_minimal(demand, params, result)
+
+
+def test_example_capacity_cuts_off_charging():
+    # C = 70, Bedarf [100, 0, 100], Segmentbedarf [50, 0, 50]. Start am Minimum (Tag 1).
+    # Tag 0 wird zuletzt simuliert mit Rest 0: Start Segment 0 = 10 * P >= 70, also P = 7.
+    demand = [100.0, 0.0, 100.0]
+    params = depot(capacity_kwh=70.0)
+    result = optimize_night_power(demand, params)
+    assert result.power_kw == pytest.approx(7.0, abs=TOLERANCE_KW)
+
+    simulation = simulate_storage(demand, 7.0, params)
+    np.testing.assert_array_equal(simulation.order, [1, 2, 0])
+    np.testing.assert_allclose(simulation.segment_start_storage_kwh[1], [70.0, 70.0])
+    assert np.all(simulation.segment_start_storage_kwh <= 70.0 + 1e-12)
+    assert_minimal(demand, params, result)
+
+
+def test_night_power_zero_when_fixed_charge_is_enough():
+    # Bedarf [0, 0, 0, 100], C = 70: Die feste Ladung füllt den Speicher an den Nulltagen
+    # auf (30 -> 60 -> 70), Tag 3 braucht Start 70 und hat ihn.
+    result = optimize_night_power([0.0, 0.0, 0.0, 100.0], depot(capacity_kwh=70.0))
+    assert result.feasible
+    assert result.power_kw == 0.0
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("intermediate_count", [1, 2, 3])
+def test_random_demand_matches_reference_simulation(seed, intermediate_count):
+    demand = np.random.default_rng(seed).uniform(10.0, 150.0, size=6)
+    params = depot(capacity_kwh=200.0, intermediate_count=intermediate_count)
+    result = optimize_night_power(demand, params)
+    if not result.feasible:
+        assert np.isnan(result.power_kw)
+        return
+    assert reference_deficits(demand, result.power_kw, params).max() <= DEFICIT_TOLERANCE_KWH
+    if result.power_kw > 0:
+        below = reference_deficits(demand, result.power_kw * (1 - 1e-4), params)
+        assert below.max() > DEFICIT_TOLERANCE_KWH
+
+
+# 4. Unzulässige Fälle ------------------------------------------------------------
+
+
+def test_segment_demand_above_capacity_is_reported_upfront():
+    # C = 40, Segmentbedarf 50 an Tag 1 und 45 an Tag 3 > C: mit keiner Leistung deckbar.
+    result = optimize_night_power([10.0, 100.0, 10.0, 90.0], depot(capacity_kwh=40.0))
+    assert not result.feasible
+    assert np.isnan(result.power_kw)
+    np.testing.assert_array_equal(result.infeasible_days, [1, 3])
+
+
+def test_infeasible_when_intermediate_segment_cannot_be_covered():
+    # C = 60, Bedarf 100 -> Segmentbedarf 50 <= 60, aber Segment 1 bekommt höchstens
+    # 60 - 50 + 30 = 40 < 50: an jedem Tag 10 kWh Defizit, mit jeder Leistung.
+    demand = [100.0, 100.0, 100.0]
+    result = optimize_night_power(demand, depot(capacity_kwh=60.0))
+    assert not result.feasible
+    assert np.isnan(result.power_kw)
+    np.testing.assert_array_equal(result.infeasible_days, [0, 1, 2])
+    huge_power = simulate_storage(demand, 1e6, depot(capacity_kwh=60.0))
+    assert huge_power.max_deficit_kwh == pytest.approx(10.0)
+
+
+def test_infeasible_days_only_contain_days_with_deficit_at_upper_bound():
+    result = optimize_night_power([20.0, 100.0, 20.0], depot(capacity_kwh=60.0))
+    assert not result.feasible
+    np.testing.assert_array_equal(result.infeasible_days, [1])
+
+
+def test_demand_equal_to_capacity_is_feasible():
+    assert optimize_night_power([10.0, 100.0, 10.0], DepotParams(100.0, 8)).feasible
+
+
+# 5. Monotonie und Gleichwertigkeit -----------------------------------------------
 
 
 @pytest.mark.parametrize("seed", range(5))
-def test_larger_factor_never_increases_power(seed):
-    demand = random_series(seed)
-    dmax = float(demand.max())
-    powers = [
-        optimize_charging_power(
-            demand, params(dmax, intermediate_charging_factor=f), tol_kw=TOL
-        ).power_kw
-        for f in (1.0, 1.5, 2.0, 5.0)
-    ]
-    assert all(b <= a + 2 * TOL for a, b in zip(powers, powers[1:]))
+def test_longer_or_stronger_intermediate_charge_never_increases_power(seed):
+    demand = np.random.default_rng(seed).uniform(0.0, 150.0, size=7)
+
+    def power(hours, power_kw):
+        params = DepotParams(250.0, 10, 2, hours, power_kw)
+        result = optimize_night_power(demand, params)
+        return result.power_kw if result.feasible else float("inf")
+
+    by_hours = [power(hours, 150.0) for hours in (0.1, 0.2, 0.5, 1.0)]
+    by_power = [power(0.2, power_kw) for power_kw in (50.0, 100.0, 150.0, 300.0)]
+    for powers in (by_hours, by_power):
+        assert all(later <= earlier + TOLERANCE_KW for earlier, later in zip(powers, powers[1:]))
 
 
-# 7. Schranken -------------------------------------------------------------------
+@pytest.mark.parametrize("demand", [[0.0, 400.0, 400.0], [0.0, 300.0, 300.0, 300.0], [0.0, 0.0]])
+def test_two_half_hours_equal_one_hour_if_capacity_does_not_bind(demand):
+    # Beide Varianten laden 150 kWh am Tag zwischen; bei riesiger Kapazität und einem
+    # Tag ohne Bedarf als Starttag zählt nur die Gesamtenergie.
+    one_hour = optimize_night_power(demand, DepotParams(1e6, 10, 1, 1.0, 150.0))
+    two_half_hours = optimize_night_power(demand, DepotParams(1e6, 10, 2, 0.5, 150.0))
+    assert two_half_hours.power_kw == pytest.approx(one_hour.power_kw, abs=TOLERANCE_KW)
 
 
-@pytest.mark.parametrize("seed", range(6))
-def test_power_within_bounds(seed):
-    demand = random_series(seed)
-    p = params(float(demand.max()) * (1 + seed % 3))
-    for solver in (optimize_charging_power, optimize_charging_power_iterative):
-        res = solver(demand, p)
-        assert demand.mean() / H - 1e-9 <= res.power_kw <= demand.max() / H + 1e-6
-
-
-# 8. Überschwingen der Iteration ------------------------------------------------------
-
-
-def test_iterative_overshoots_bisection_minimum():
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    mean_power = np.mean(OVERSHOOT_DEMAND)
-    assert mean_power == pytest.approx(28.0)
-    # erste Iterierte ist unzulässig
-    assert not is_feasible(OVERSHOOT_DEMAND, mean_power, p)
-
-    bis = optimize_charging_power(OVERSHOOT_DEMAND, p, tol_kw=TOL)
-    it = optimize_charging_power_iterative(OVERSHOOT_DEMAND, p)
-
-    assert bis.power_kw == pytest.approx(55.0, abs=2 * TOL)
-    assert it.converged
-    assert it.power_history_kw[0] == pytest.approx(28.0)
-    assert it.power_kw == pytest.approx(82.0)  # 28 + Defizit 54 am ersten Defizittag
-    assert it.power_kw > bis.power_kw + 1.0
-    assert is_feasible(OVERSHOOT_DEMAND, it.power_kw, p)
-
-
-# 9. Validierung ---------------------------------------------------------------
+# 6. Validierung -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -241,91 +268,34 @@ def test_iterative_overshoots_bisection_minimum():
 )
 def test_invalid_demand_raises(demand):
     with pytest.raises(ValueError):
-        simulate_storage(demand, 1.0, params())
+        simulate_storage(demand, 1.0, DepotParams(10.0, 8))
     with pytest.raises(ValueError):
-        optimize_charging_power(demand, params())
-    with pytest.raises(ValueError):
-        optimize_charging_power_iterative(demand, params())
+        optimize_night_power(demand, DepotParams(10.0, 8))
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    "arguments",
     [
-        {"charging_profile": (1.0,) * 23},
-        {"charging_profile": (1.0,) * 25},
-        {"charging_profile": (1.5,) + (0.0,) * 23},
-        {"charging_profile": (-0.1,) + (1.0,) * 23},
-        {"charging_profile": (float("nan"),) + (1.0,) * 23},
-        {"charging_profile": (0.0,) * 24},
-        {"extra_capacity_kwh": -1.0},
-        {"extra_capacity_kwh": float("nan")},
-        {"intermediate_charging_factor": 0.99},
-        {"intermediate_charging_factor": float("nan")},
+        (-1.0, 8),  # Kapazität negativ
+        (float("nan"), 8),
+        (float("inf"), 8),
+        (100.0, 0),  # Nachtstunden 0
+        (100.0, 25),  # Nachtstunden > 24
+        (100.0, 10, -1, 0.2),  # negative Anzahl
+        (100.0, 10, 1.5, 0.2),  # Anzahl nicht ganzzahlig
+        (100.0, 10, 1, 0.0),  # Zwischenstunden 0
+        (100.0, 10, 1, 0.2, -5.0),  # negative Zwischenleistung
     ],
 )
-def test_invalid_params_raise(kwargs):
-    for fn in (optimize_charging_power, optimize_charging_power_iterative):
-        with pytest.raises(ValueError):
-            fn([1.0, 2.0], params(10.0, **kwargs))
-
-
-@pytest.mark.parametrize("cap", [-1.0, float("nan"), float("inf")])
-def test_invalid_capacity_raises(cap):
+def test_invalid_params_raise(arguments):
     with pytest.raises(ValueError):
-        optimize_charging_power([1.0, 2.0], params(cap))
+        DepotParams(*arguments)
 
 
-@pytest.mark.parametrize("idx", [-1, 3, 100])
-def test_start_index_out_of_range_raises(idx):
-    with pytest.raises(ValueError):
-        simulate_storage([1.0, 2.0, 3.0], 1.0, params(), start_index=idx)
-
-
-# 10. Ergebnisfelder -----------------------------------------------------------
-
-
-def test_bisection_result_fields_and_bracket_history():
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    res = optimize_charging_power(OVERSHOOT_DEMAND, p, tol_kw=TOL)
-    assert res.feasible and res.converged
-    assert res.iterations > 0
-    assert res.infeasible_days.size == 0
-    hist = res.bracket_history_kw
-    assert len(hist) == res.iterations + 1
-    assert hist[0] == (pytest.approx(28.0), pytest.approx(100.0))
-    widths = [hi - lo for lo, hi in hist]
-    assert all(b < a for a, b in zip(widths, widths[1:]))
-    for (lo0, hi0), (lo1, hi1) in zip(hist, hist[1:]):
-        assert lo1 >= lo0 and hi1 <= hi0
-        assert (hi1 - lo1) == pytest.approx((hi0 - lo0) / 2)
-    assert widths[-1] < TOL
-    assert res.power_kw == hist[-1][1]
-
-
-def test_bisection_early_return_when_mean_feasible():
-    res = optimize_charging_power([50.0] * 5, params(50.0))
-    assert res.converged and res.iterations == 1
-    assert res.power_kw == pytest.approx(50.0 / H)
-
-
-def test_bisection_max_iter_not_converged():
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    res = optimize_charging_power(OVERSHOOT_DEMAND, p, tol_kw=1e-12, max_iter=3)
-    assert res.iterations == 3
-    assert res.converged is False
-    assert is_feasible(OVERSHOOT_DEMAND, res.power_kw, p)  # hi bleibt zulässig
-
-
-def test_iterative_result_fields():
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    res = optimize_charging_power_iterative(OVERSHOOT_DEMAND, p)
-    assert res.converged and res.iterations == len(res.power_history_kw) > 0
-    assert res.power_history_kw == sorted(res.power_history_kw)
-    assert res.power_history_kw[-1] == res.power_kw
-
-
-def test_iterative_max_iter_not_converged():
-    p = params(1000.0, charging_profile=ONE_HOUR)
-    res = optimize_charging_power_iterative(OVERSHOOT_DEMAND, p, max_iter=1)
-    assert res.iterations == 1
-    assert res.converged is False
+def test_intermediate_settings_are_ignored_without_intermediate_charges():
+    weak = DepotParams(100.0, 8, 0, 0.0, 0.0)
+    strong = DepotParams(100.0, 8, 0, 5.0, 500.0)
+    demand = [30.0, 40.0, 20.0]
+    weak_result = optimize_night_power(demand, weak)
+    strong_result = optimize_night_power(demand, strong)
+    assert weak_result.power_kw == strong_result.power_kw
