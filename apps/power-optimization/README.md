@@ -42,7 +42,7 @@ Annahmen und Grenzen: Tagesenergiebilanz, keine Dynamik innerhalb der Segmente; 
 
 ## Bedarfsprofil
 
-NGBoost-Modell (Gamma) je Fahrt, trainiert auf allen Fahrten; je Referenzdatum werden Busstage mit gleichem Wochentag und Monat im Umkreis von ±1 gezogen (weniger als 10 Kandidaten: nur Wochentag), jede Fahrt mit der Zürcher Tagesmitteltemperatur des Datums (Open-Meteo, ERA5-Reanalyse) vorhergesagt, je Fahrt ein Energiewert gezogen und je Busstag summiert. Die ersten 500 Ziehungen (Seed 42) sind das Designset (Quantile), die weiteren 500 das Evaluationsset. Referenzjahre: 1996 (kälteste), 2010 (meiste Heizgradtage), 2022 (wärmste). Details: `apps/energy-comsumption/scripts/prepare_optimization_data.py`.
+NGBoost-Modell (Gamma) je Fahrt, trainiert auf allen Fahrten; je Referenzdatum werden Busstage mit gleichem Wochentag und Monat im Umkreis von ±1 gezogen (weniger als 10 Kandidaten: nur Wochentag), jede Fahrt mit der Zürcher Tagesmitteltemperatur des Datums (Open-Meteo, ERA5-Reanalyse) vorhergesagt, je Fahrt ein Energiewert gezogen und je Busstag summiert. Die ersten 500 Ziehungen (Seed 42) sind das Designset (Quantile), die weiteren 500 das Evaluationsset. Referenzjahre: 1996 (kälteste), 2010 (meiste Eistage, d. h. Tage mit Tagesmaximum unter 0 °C), 2022 (wärmste). Details: `apps/energy-comsumption/scripts/prepare_optimization_data.py`.
 
 ## Ausgaben
 

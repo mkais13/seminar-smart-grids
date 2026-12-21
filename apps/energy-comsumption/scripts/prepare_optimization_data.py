@@ -32,7 +32,7 @@ from energy_consumption.optimization_data import (
     train_mission_model,
 )
 
-REFERENCE_YEARS = [1996, 2010, 2022]  # kälteste, meiste Heizgradtage, wärmste
+REFERENCE_YEARS = [1996, 2010, 2022]  # kältestes Jahr, meiste Eistage, wärmstes Jahr
 SEASON_WINDOW_MONTHS = 1  # Kandidaten-Busstage: Monat innerhalb +/- dieses Werts (zirkulär)
 MIN_POOL = 10  # min. Kandidaten-Busstage, sonst nur gleicher Wochentag
 N_SAMPLES = 500  # Designset: Bootstrap-Ziehungen (Busstage) je Referenzdatum

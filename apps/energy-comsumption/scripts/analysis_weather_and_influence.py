@@ -87,9 +87,9 @@
 #   Für E <= Tagesbedarf (praktisch alle realistischen Fälle) ist die Subtraktion
 #   gleichwertig; E > Segmentbedarf (231-365 Tage) allein verursacht keine Abweichung.
 #
-# W. Referenzjahre (Teil W1/W2, Zürich 1991-2025, Heizgradtage Basis 15 Grad C): 1996 ist das
-#   kälteste Jahr (Mittel 8.8 Grad C, 2503 Heizgradtage), 2010 hat die meisten Heizgradtage
-#   (9.0 Grad C, 2531, 61 Frosttage), 2022 ist das wärmste (11.2 Grad C, 1980). Der Bus-
+# W. Referenzjahre (Teil W1/W2, Zürich 1991-2025): 1996 ist das kälteste Jahr (Mittel
+#   8.8 Grad C), 2010 hat die meisten Eistage (Tagesmaximum < 0 Grad C: 30, vor 2005 mit 22;
+#   Jahresmittel 9.0 Grad C), 2022 ist das wärmste Jahr (11.2 Grad C). Der Bus-
 #   Messzeitraum 2019-2022 enthält nur 2022 als Referenzjahr; 1996 und 2010 liegen
 #   außerhalb und dienen als kalte Temperaturszenarien für die Zürcher Temperatur.
 #
@@ -131,7 +131,7 @@
 #     -36 % zu niedrig, wenn E > Tagesbedarf (2 x 2 h x 150 kW = 600 kWh).
 
 # %% Hinweise
-# Teil W: Vergleich der Zürcher Wetterjahre (Temperaturniveau, Heizgradtage) zur Wahl der
+# Teil W: Vergleich der Zürcher Wetterjahre (Jahresmittel, Eistage) zur Wahl der
 #   Referenzjahre. Die Open-Meteo-Archivdaten sind ERA5-Reanalyse, keine Stationsmessung.
 # Teil A: Welche Einflussparameter (Wochentag, Monat/Jahreszeit, Temperatur) beeinflussen den
 #   Tagesbedarf in den historischen Busstagen?
@@ -166,7 +166,6 @@ REPLICATE_YEAR = 2010
 MIN_POOL = 10
 SEASON_WINDOW_MONTHS = 1
 QUANTILE = 0.95
-HEATING_BASE_C = 15.0  # Basistemperatur der Heizgradtage
 WEEKDAY_NAMES = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 # Variante -> Argumente von bootstrap_daily_energy
 VARIANTS = {
@@ -198,20 +197,16 @@ print("Missing daily means:", int(weather_df["t_mean"].isna().sum()))
 prepared_df, missions_df = load_model_data_with_dates()
 bus_years = set(range(missions_df["date"].min().year, missions_df["date"].max().year + 1))
 
-weather_df["heating_degree_days"] = (HEATING_BASE_C - weather_df["t_mean"]).clip(lower=0)
 year_table = weather_df.groupby("year").agg(
     mean_c=("t_mean", "mean"),
     std_c=("t_mean", "std"),
     min_c=("t_min", "min"),
     max_c=("t_max", "max"),
-    frost_days=("t_mean", lambda s: int((s < 0).sum())),
-    hdd=("heating_degree_days", "sum"),
+    ice_days=("t_max", lambda s: int((s < 0).sum())),  # Eistag: Tagesmaximum < 0 Grad C
 )
-winter_df = weather_df[weather_df["date"].dt.month.isin([12, 1, 2])]
-year_table["winter_mean_c"] = winter_df.groupby("year")["t_mean"].mean()
 coldest = year_table["mean_c"].idxmin()
 warmest = year_table["mean_c"].idxmax()
-most_hdd = year_table["hdd"].idxmax()
+most_ice_days = year_table["ice_days"].idxmax()
 year_table["marks"] = [
     ",".join(
         [
@@ -219,7 +214,7 @@ year_table["marks"] = [
             for condition, tag in (
                 (year == coldest, "COLDEST"),
                 (year == warmest, "WARMEST"),
-                (year == most_hdd, "MOST_HDD"),
+                (year == most_ice_days, "MOST_ICE_DAYS"),
                 (year in bus_years, "BUS_PERIOD"),
             )
             if condition
@@ -228,7 +223,7 @@ year_table["marks"] = [
     for year in year_table.index
 ]
 print(year_table.round(2).to_string())
-print(f"Coldest {coldest}, warmest {warmest}, most HDD {most_hdd}")
+print(f"Coldest {coldest}, warmest {warmest}, most ice days {most_ice_days}")
 
 # %% W2: Abbildungen
 weather_df["day_of_year"] = weather_df["date"].dt.day_of_year
@@ -251,7 +246,7 @@ ax.plot(climate.index, climate["mean"], color="tab:blue", lw=1.5)
 for year, color, label in (
     (coldest, "tab:cyan", "coldest"),
     (warmest, "tab:red", "warmest"),
-    (most_hdd, "tab:purple", "most HDD"),
+    (most_ice_days, "tab:purple", "most ice days"),
 ):
     group = weather_df[weather_df["year"] == year]
     ax.plot(group["day_of_year"], group["smooth"], color=color, lw=1.8, label=f"{year} ({label})")
@@ -265,11 +260,11 @@ plt.tight_layout()
 plt.show()
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 5))
-axes[0].bar(year_table.index, year_table["hdd"], color="tab:orange")
+axes[0].bar(year_table.index, year_table["ice_days"], color="tab:orange")
 axes[0].set(
     xlabel="Year",
-    ylabel=f"Heating degree days (base {HEATING_BASE_C:.0f} degC)",
-    title="Heating degree days per year",
+    ylabel="Ice days (daily maximum < 0 degC)",
+    title="Ice days per year",
 )
 years = list(year_table.index)
 axes[1].boxplot(
