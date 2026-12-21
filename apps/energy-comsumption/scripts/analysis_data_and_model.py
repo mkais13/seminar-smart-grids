@@ -34,7 +34,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from energy_consumption.metadata import (
+from energy_consumption.datasets import (
     ROAD_TIME_COLUMN_NAME,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,

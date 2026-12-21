@@ -1,0 +1,151 @@
+%!TEX encoding = UTF-8 Unicode
+\documentclass[12pt]{article} % 12pt-article hier, aber Abschlussarbeit dann 12pt-book
+\usepackage[utf8]{inputenc}   %empfohlene Zeichenkodierung UTF-8
+\usepackage[T1]{fontenc}      %empfohlene Fontkodierung
+\usepackage{amsmath}
+\usepackage{lmodern}          %besserer Font
+\usepackage{microtype}        %bessere Zeichenabstände
+\usepackage[german]{babel}    %deutsch
+\usepackage[nocompress]{cite} %Literatur
+\usepackage{url}
+\usepackage{csquotes} 
+\usepackage{graphicx}
+
+\usepackage[a4paper,margin=2.5cm]{geometry} %Seitenmaße
+\parskip.5\baselineskip
+
+
+\begin{document}
+
+\section{Datensatz}
+
+Als zugrundeliegender Datensatz für die Analyse wird der ZTBus Datensatz der ETH Zürich 
+\cite{Widmer_2023} verwendet. Er enthält Daten, die während Fahrten von zwei elektrischen Bussen der Verkehrbetriebe Zürich (VBZ) aufgenommen wurden, darunter sekundengenaue Informationen über den Energieverbrauch, das Antriebssystem, Odometrie, Globale Position, Umgebungstemperatur, Türöffnungen und Anzahl der Passagiere. Beides sind  “HESS lighTram® 19 DC” Busse, deren über 1000 Fahrten über den Zeitraum von April 2019 bis Dezember 2022 aufgezeichnet wurden. Diese Art Busse sind mit Traktionsbatterien ausgestattet, die ihnen erlauben, wenige Kilometer ohne Verbindung zum Stromnetz zu fahren. Den größten Teil ihrer Fahrzeit sind die beiden Busse jedoch mit einer Oberleitung verbunden, die sie konstant mit Energie versorgt. Die hier verwendete Zielgröße ist der im Datensatz als \texttt{energyConsumption} ausgewiesene Gesamtenergieverbrauch des Fahrzeugs während einer Fahrt. Er wird durch trapezförmige Integration des Signals \texttt{electric\_powerDemand} berechnet. Dieses Signal beschreibt die gesamte elektrische Leistungsnachfrage des Fahrzeugs, einschließlich des Bedarfs der Traktionsmotoren und der Nebenverbraucher. Eine Aufteilung des Gesamtwerts nach Energiequelle erfolgt in dieser Auswertung nicht. Für die methodische Demonstration wird der Gesamtverbrauch vereinfachend als Bedarf einer hypothetisch rein batteriebetriebenen Fahrt behandelt. Er erlaubt jedoch keine direkte Aussage über die erforderliche Batterieladung. Der Anteil der Zeit, in der der Bus mit der Oberleitung verbunden war, fließt lediglich als erklärendes Merkmal ein. Das Verfahren, bestehend aus Prognosemodell und rollierendem Optimierungsverfahren, soll lediglich demonstriert, validiert und mit einem naiven Ansatz basierend auf Durchschnittswerten verglichen werden. \\
+Trotz dieser Einschränkung wurde der ZTBus Datensatz gewählt, da er umfangreiche Zusatzdaten und eine große Menge Datenpunkte, aufgenommen über mehrere Jahre, enthält. Es sind sowohl sekundengenaue Datenpunkte für jede einzelne Fahrt vorhanden als auch aggregierte Daten pro Fahrt. Zweiteres wird in der nachfolgenden Analyse verwendet, um den Energieverbrauch für eine Fahrt zu prognostizieren. Konkret fließen folgende Betriebsmerkmale in die Modelle mit ein: Nummer des Busses, zurückgelegte Distanz, Route, Umgebungstemperatur, Durchschnittliche Anzahl der Passagiere, Anteil der Zeit, in der der Bus mit der Oberleitung verbunden war, gefahrene Zeit und der Monat und der Wochentag, in dem die Fahrt stattgefunden hat. % TODO moritz: vielleicht Oberleitungsverfügbarkeit rausnehmen. Auch klären, ob man Fahrtdauer und Passagiere einbeziehen sollte, da diese vor der Fahrt nicht bekannt sind.
+
+
+
+
+    
+Die Verteilung des Energieverbrauchs pro Fahrt in Abbildung~\ref{fig:energy-consumption-distribution} umfasst 1\,409 Fahrten. Der Median liegt bei 206{,}6\,kWh, der Mittelwert mit 237{,}9\,kWh deutlich darüber. Neben einer Häufung im niedrigen Verbrauchsbereich ist eine weitere bei höheren Verbräuchen sichtbar. Der Mittelwert allein bildet diese Streuung somit nur begrenzt ab.
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=0.9\linewidth]{figures/energy-consumption-distribution.pdf}
+	\caption{Verteilung des Energieverbrauchs pro Fahrt im Datensatz. Die Linien markieren Median und Mittelwert.}
+	\label{fig:energy-consumption-distribution}
+\end{figure}
+
+Abbildung~\ref{fig:energy-consumption-by-conditions} zeigt die Verteilungen nach Betriebsbedingungen. Bei größeren Distanzen und längeren Fahrtdauern verschieben sich die Verbräuche deutlich nach oben. Die Gruppen nach Temperatur und Passagierzahl überlappen dagegen stark und zeigen keinen ähnlich klaren Verlauf.
+
+\begin{figure}[p]
+	\centering
+	\includegraphics[width=\linewidth]{figures/energy-consumption-by-conditions.pdf}
+	\caption{Energieverbrauch pro Fahrt nach Umgebungstemperatur, Fahrtdistanz, Passagierzahl und Fahrtdauer. Die Temperatur ist in drei feste Klassen eingeteilt. Distanz, Passagierzahl und Fahrtdauer sind jeweils in drei Quantilgruppen unterteilt.}
+	\label{fig:energy-consumption-by-conditions}
+\end{figure}
+
+\clearpage
+
+\section{Prognosemodell}
+
+Um den Energieverbrauch eines Busses unter bestimmten Bedingungen an jedem Tag im Jahr vorraussagen zu können, wird ein Großteil des Datensatzes genutzt, um zwei verschiedene Machine Learning Modelle zu trainieren. Hierbei muss ein wichtiger Gesichtspunkt berücksichtigt werden: die meisten weit verbreiteten Ansätze zur Vorraussage solcher Werte aus Daten prognostizieren einen Mittelwert. Im hypothetischen Anwendungsszenario der Batterieladung von Elektrobussen birgt dies jedoch ein asymmetrisches Risiko. Wenn der vorraussagte Energieverbrauch unter dem tatsächlichen Energieverbrauch liegt, der Bus jedoch basierend auf dieser Vorraussage geladen wurde, kann der Bus im schlimmsten Fall seine Fahrt nicht beenden, was große Kosten und Verzögerungen im Fahrplan mit sich zieht. Für ein solches Risikoprofil ist eine Mittelwertprognose nicht angemessen. Stattdessen wird im Folgenden ein Quantilniveau $\alpha$ vorgegeben. Sei $E$ der Energieverbrauch pro Fahrt und $X$ der Vektor der verfügbaren Betriebsmerkmale. Für eine gegebene Merkmalsausprägung $x$ und ein Quantilniveau $\alpha \in (0,1)$ definieren wir das geschätzte bedingte Quantil als
+
+\begin{equation}
+\hat{q}_{\alpha}(x) := \inf\left\{e \geq 0 : \hat{F}_{E\mid X=x}(e) \geq \alpha\right\}
+\label{eq:energy_prediction}
+\end{equation}
+
+Dabei bezeichnet $\hat{F}_{E\mid X=x}(e)$ die vom Modell geschätzte bedingte kumulative Verteilungsfunktion, also die Wahrscheinlichkeit unter der geschätzten Verteilung, dass der Energieverbrauch bei Merkmalen $x$ höchstens $e$ beträgt. Somit ist $\hat{q}_{\alpha}(x)$ die modellbasierte Energieschwelle, die unter dieser geschätzten Verteilung das Quantilniveau $\alpha$ erreicht. Dieses Niveau ist ein Ziel unter der geschätzten Verteilung und keine Garantie dafür, dass die tatsächliche Überdeckung dasselbe Niveau erreicht. Die tatsächliche Überdeckung wird später anhand von Fahrten geprüft, die weder zum Training noch zur Modellauswahl verwendet wurden. \\
+
+Um diese Gegebenheiten bestmöglich zu erfüllen, werden zwei verschiedene Ansätze geprüft, um das bedingte Energiequantil $\hat{q}_{\alpha}(X)$ zu prognostizieren. Zum Einen werden Quantilregressionsmodelle trainiert, bei denen während des Trainings ein bestimmtes $\alpha$ festgelegt wird, um die Quantilprognose anzupassen. Zum Anderen wurde ein NGBoost \cite{duan2020ngboostnaturalgradientboosting} Modell zur probabilistischen Prognose trainiert, das die Parameter der bedingten Verteilung des Energieverbrauchs direkt lernt. Beide Ansätze basieren auf Ensemble Methoden, konkret auf Gradient Boosting Trees \cite{friedman2001greedy}.
+
+\subsection{Quantilregression}
+Für die direkte Schätzung eines bedingten Quantils wird ein HistGradientBoostingRegressor \cite{NIPS2017_6449f44a} mit Quantil-Loss-Funktion \cite{https://www.jstor.org/stable/1913643} verwendet. Im Unterschied zur üblichen Regression auf den Erwartungswert wird das Modell auf ein vorgegebenes Quantilniveau $\alpha$ trainiert. Für jede Beobachtung $i$ liefert es damit eine Schätzung $\hat{q}_{\alpha}(X_i)$ des bedingten $\alpha$-Quantils des Energieverbrauchs. Für einen beobachteten Energieverbrauch $y$ und die Quantilprognose $\hat{q}$ wird der Pinball-Loss definiert als
+\begin{equation}
+	L_{\alpha}(y,\hat{q}) =
+	\begin{cases}
+		\alpha (y-\hat{q}), & y \geq \hat{q}, \\
+		(1-\alpha)(\hat{q}-y), & y < \hat{q}.
+	\end{cases}
+\end{equation}
+Der Pinball-Loss ist das Trainingsziel der Quantilregression: HistGradientBoosting passt seine Modellparameter so an, dass $L_{\alpha}(y,\hat{q})$ auf den Trainingsdaten minimiert wird. Eine Unterschätzung wird bei hohen Werten von $\alpha$ stärker gewichtet als eine Überschätzung. Dies entspricht der asymmetrischen Bedeutung einer zu niedrigen Energieprognose im betrachteten Anwendungsszenario.
+
+Für ein vorgegebenes Quantilniveau $\alpha$ wird die bedingte Quantilfunktion geschätzt. Unterschiedliche Quantilniveaus werden durch separate Modelle abgebildet.  Zur Bewertung der Generalisierungsleistung werden die Fahrten anhand ihres Beginnzeitpunkts chronologisch aufgeteilt: Frühere Fahrtage bilden die Trainingsstichprobe (etwa 80\,\%), spätere Fahrtage den unabhängigen Holdout (etwa 20\,\%). Fahrten desselben Kalendertags verbleiben stets gemeinsam in einer Teilmenge. Die Modellauswahl erfolgt ausschließlich anhand der Trainingsstichprobe. Dafür werden fünf zeitlich vorwärts gerichtete Folds gebildet: Jeder Fold trainiert auf früheren Tagen und validiert auf späteren Tagen. Für zwölf zufällig ausgewählte Hyperparameterkonfigurationen wird der mittlere Validierungs-Pinball-Loss berechnet. Die Konfiguration mit dem niedrigsten Mittelwert wird ausgewählt. Das entsprechende Modell wird anschließend auf der gesamten Trainingsstichprobe neu geschätzt.
+
+Zu den untersuchten Hyperparametern zählen Lernrate, maximale Anzahl der Blätter, minimale Blattgröße und Anzahl der Boosting-Iterationen. Die Hyperparametersuche wird für jedes $\alpha$ erneut ausgeführt, da sich das optimale Modell mit dem Risikolevel ändern kann.
+
+Ein Vorteil der direkten Quantilregression ist, dass keine vollständige parametrische Verteilung des Energieverbrauchs vorgegeben werden muss. Die Quantilprognose wird unmittelbar auf das für die Anwendung relevante Risikolevel optimiert. Dem steht gegenüber, dass verschiedene Risikolevel unabhängig voneinander trainiert werden. Werden mehrere Quantile separat geschätzt, ist daher nicht automatisch gewährleistet, dass ihre Prognosen monoton geordnet sind.
+\subsection{Probabilistische Prognose}
+Als probabilistischer Ansatz wird Natural Gradient Boosting (NGBoost) \cite{duan2020ngboostnaturalgradientboosting} verwendet. Anders als die direkte Quantilregression schätzt NGBoost die Parameter einer bedingten Verteilung des Zielwerts.
+
+
+Die Implementierung vergleicht Normal-, Lognormal- und Laplace-Verteilungen. In die zufällige Hyperparametersuche gehen außerdem die Scoring-Regel (Logarithmic Score oder CRPS), Lernrate, Anzahl der Boosting-Schritte, Teilstichprobenanteil und Basislerner ein. Die Scoring-Regel bestimmt, nach welchem Verteilungs-Loss NGBoost trainiert wird. Die Kandidaten werden unabhängig davon anhand des mittleren Pinball-Losses in der zeitlich vorwärts gerichteten Kreuzvalidierung bei $\alpha=0{,}95$ ausgewählt. Im hier ausgewerteten Lauf wählte dieses Verfahren die Lognormalverteilung mit CRPS. % TODO: moritz: begründen, warum 95% 
+
+In Abbildung~\ref{fig:energy-consumption-distribution} ist eine Mehrgipfligkeit der Energieverbrauchsverteilung zu erkennen. Abbildung~\ref{fig:log-energy-distribution-diagnostics} zeigt, dass auch nach Logarithmierung die Verteilung mehrgipflig bleibt und im Normal-Q-Q-Diagramm deutlich von einer Normalverteilung abweicht. Das spricht gegen eine einfache Lognormalverteilung der Gesamtstichprobe, schließt eine Lognormalverteilung bedingt auf die Merkmale $X$ jedoch nicht aus. Die in Abbildung~\ref{fig:energy-consumption-by-conditions} sichtbaren Verschiebungen nach Distanz und Fahrtdauer können auf unterschiedliche Betriebsprofile hinweisen, deren Mischung die mehrgipflige Randverteilung mitprägt. Die Wahl der zugrundeliegenden Verteilung, die vom NGBoost Modell gelernt werden soll, bleibt deshalb eine empirische Modellentscheidung und kein Nachweis der tatsächlichen bedingten Verteilung.
+
+Ein Vorteil von NGBoost ist, dass ein einzelnes Modell Quantile für verschiedene Risikoniveaus aus derselben bedingten Verteilung liefert. Dadurch beruhen die Prognosen auf einer gemeinsamen Verteilungsannahme. Zugleich begrenzt die gewählte Verteilungsfamilie die mögliche Form und kann bei Fehlanpassung besonders die Randquantile verzerren. Eine Mischverteilung, die flexibler auf mehrere Häufungen reagieren könnte, wird in dieser Implementierung nicht untersucht.
+
+
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=0.9\linewidth]{figures/log-energy-distribution-diagnostics.pdf}
+	\caption{Histogramm des logarithmierten Energieverbrauchs pro Fahrt (links) und Normal-Q-Q-Diagramm der logarithmierten Werte (rechts).}
+	\label{fig:log-energy-distribution-diagnostics}
+\end{figure}
+
+Auch für NGBoost wird derselbe chronologische Trainings-/Holdout-Split verwendet. Auf dem Trainingsanteil erfolgt dieselbe fünffache, zeitlich vorwärts gerichtete Kreuzvalidierung wie bei der Quantilregression. Der Holdout bleibt bis zur abschließenden Bewertung unberührt.
+
+\subsection{Evaluation und Vergleich der beiden Ansätze}
+
+Verglichen werden die 95\,\%-Quantilprognosen beider Ansätze auf demselben chronologischen Holdout. Die Hyperparameter werden ausschließlich anhand einer fünffachen, zeitlich vorwärts gerichteten Kreuzvalidierung auf den Trainingsdaten ausgewählt. Der Holdout bleibt bis zur abschließenden Evaluation unberührt. Als primäre Gütemetrik dient der Pinball-Loss, für den niedrigere Werte bessere Quantilprognosen anzeigen. Ergänzend werden Überdeckung, ihre Abweichung vom Sollwert und der mittlere prognostizierte Quantilwert berichtet. Für Prognosen $\hat{q}_{\alpha,i}$ und tatsächliche Verbräuche $y_i$ ist die empirische Überdeckung definiert als
+\begin{equation}
+	\widehat{C}_{\alpha} =
+	\frac{1}{n}\sum_{i=1}^{n}
+	\mathbf{1}\!\left(y_i \leq \hat{q}_{\alpha,i}\right).
+\end{equation}
+Eine gut kalibrierte Prognose erreicht näherungsweise das nominelle Niveau $\alpha$. Der Pinball-Loss bewertet zugleich die Quantilgenauigkeit unter Berücksichtigung der asymmetrischen Fehlerkosten.
+
+Wir schätzen die Unsicherheit mit 2\,000 Bootstrap-Stichproben. Dafür ziehen wir Kalendertage mit Zurücklegen und übernehmen jeweils alle Fahrten eines gezogenen Tages. Aus den Stichproben berechnen wir 95\,\%-Perzentilintervalle und für den Modellvergleich die gepaarte Differenz der Pinball-Losses (NGBoost minus HistGradientBoosting). Die Modelle werden dabei nicht neu trainiert und ihre Holdout-Prognosen bleiben fest. Die Intervalle beschreiben somit die Variabilität der Kennzahlen beim Resampling der Holdout-Tage unter den bereits trainierten Modellen. Unsicherheit durch die Trainingsdaten, die Modellauswahl und die Hyperparametersuche ist darin nicht enthalten.
+
+Abbildung~\ref{fig:quantile-model-comparison} zeigt die Ergebnisse für 281 Holdout-Fahrten. NGBoost erzielt einen niedrigeren Pinball-Loss als HistGradientBoosting (2{,}32 gegenüber 2{,}68\,kWh). Die empirische Überdeckung ist bei beiden Modellen mit 90{,}7\,\% gleich und liegt unter dem Sollwert von 95\,\%. Das gepaarte 95\,\%-Bootstrapintervall der Loss-Differenz umfasst null ($-1{,}00$ bis $0{,}19\,\mathrm{kWh}$). Damit ist kein eindeutiger Leistungsvorteil belegt.
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=\linewidth]{figures/quantile-model-comparison.pdf}
+	\caption{Vergleich der 95\,\%-Quantilprognosen im chronologischen Holdout. Links ist der Pinball-Loss dargestellt (niedriger ist besser), rechts die beobachtete Überdeckung. Die gestrichelte Linie markiert das Sollniveau von 95\,\%. Fehlerbalken zeigen 95\,\%-Perzentilintervalle aus einem nach Kalendertagen gruppierten Bootstrap.}
+	\label{fig:quantile-model-comparison}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{figures/grouped-model-diagnostics.pdf}
+\caption{Gruppierter Modellvergleich im chronologischen Holdout. Die fünf gemeinsamen Gruppen werden nach dem mittleren prognostizierten 95\,\%-Quantil beider Modelle gebildet. Die x-Positionen entsprechen dem mittleren Quantilwert in kWh. Links ist die beobachtete Überdeckung mit dem Sollniveau von 95\,\% dargestellt. Rechts ist die gepaarte Pinball-Loss-Differenz $\Delta = L_{\mathrm{NGBoost}}-L_{\mathrm{HistGradientBoosting}}$ zu sehen. Negative Werte sprechen für NGBoost. Die gestrichelte Null-Linie kennzeichnet gleiche Pinball-Loss-Werte. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Wegen der Gruppengröße ist die Auswertung explorativ zu interpretieren.}
+\label{fig:grouped-model-diagnostics}
+\end{figure}
+
+Für eine ergänzende Diagnose teilen wir die Fahrten anhand des über beide Modelle gemittelten prognostizierten Quantils in fünf gemeinsame Gruppen. Abbildung~\ref{fig:grouped-model-diagnostics} vergleicht darin Überdeckung, Pinball-Loss und die gepaarte Loss-Differenz. Die Werte schwanken zwischen den Gruppen, doch alle Intervalle der Loss-Differenz schließen null ein. Ein systematischer Unterschied zwischen den Modellen ist damit auch innerhalb dieser Gruppen nicht erkennbar. Wegen der kleineren Gruppengrößen ist die Analyse explorativ.
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth]{figures/stratified-coverage.pdf}
+\caption{Empirische Überdeckung des 95\,\%-Quantils nach Bus, Linie, Monat, Jahreszeit, Fahrtdistanz und Umgebungstemperatur im chronologischen Holdout. Distanz ist in Kilometern, Temperatur in Grad Celsius angegeben und jeweils in fünf Quantilgruppen eingeteilt. Gruppenlabels enthalten die Stichprobengröße. Fehlerbalken zeigen 95\,\%-Bootstrapintervalle mit Kalendertagen als Resampling-Einheit. Seltene Liniengruppen weisen entsprechend breite Intervalle auf.}
+\label{fig:stratified-coverage}
+\end{figure}
+
+Zusätzlich schlüsseln wir die Überdeckung nach Bus, Linie, Monat, Jahreszeit, Distanz und Temperatur auf. Distanz und Temperatur sind dazu jeweils in fünf Quantilgruppen eingeteilt. Abbildung~\ref{fig:stratified-coverage} zeigt die Gruppengrößen und Bootstrapintervalle. Bei kalten Bedingungen ist eine deutliche Unterdeckung sichtbar: Im niedrigsten Temperaturquintil beträgt sie 75{,}4\,\% für NGBoost und 73{,}7\,\% für HistGradientBoosting. Im Winter sind es 61{,}1\,\% beziehungsweise 72{,}2\,\% (n=18). Die kleinen Stichproben erlauben jedoch keine präzise Einordnung.
+
+Für die Merkmalsanalyse permutieren wir jedes Merkmal zehnmal und messen die Änderung des Pinball-Losses. Wie Abbildung~\ref{fig:permutation-importance} zeigt, sind Fahrtdistanz und Fahrtdauer für beide Modelle am wichtigsten. Diese Permutationswichtigkeit beschreibt prädiktive Zusammenhänge und erlaubt keine kausalen Schlüsse.
+
+\begin{figure}[tbp]
+	\centering
+	\includegraphics[width=\linewidth]{figures/permutation-importance.pdf}
+	\caption{Permutationswichtigkeit der Merkmale für die 95\,\%-Quantilprognose im chronologischen Holdout. Dargestellt ist die mittlere Änderung des Pinball-Losses über zehn Permutationen je Merkmal. Positive Werte bedeuten einen höheren Test-Loss nach der Permutation. Die Wichtigkeiten beschreiben prädiktive Zusammenhänge und sind nicht kausal zu interpretieren.}
+	\label{fig:permutation-importance}
+\end{figure}
+
+\bibliographystyle{IEEEtran}
+\bibliography{literatur}
+
+\end{document}

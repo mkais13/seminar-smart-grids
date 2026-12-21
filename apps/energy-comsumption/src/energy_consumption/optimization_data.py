@@ -1,6 +1,6 @@
 """Hilfsfunktionen für die Bedarfsaufbereitung (scripts/prepare_optimization_data.py).
 
-Bewusst getrennt von ``metadata.py`` gehalten; dieses Modul importiert nur daraus.
+Bewusst getrennt von ``datasets.py`` gehalten; dieses Modul importiert nur daraus.
 """
 
 import json
@@ -12,7 +12,7 @@ import pandas as pd
 from ngboost import NGBRegressor
 from ngboost.distns import Gamma
 
-from energy_consumption.metadata import (
+from energy_consumption.datasets import (
     PATH_TO_METADATA,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,

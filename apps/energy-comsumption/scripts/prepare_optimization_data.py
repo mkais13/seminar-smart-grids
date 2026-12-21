@@ -22,7 +22,7 @@
 # %%
 import numpy as np
 import pandas as pd
-from energy_consumption.metadata import TARGET_COLUMN_NAME, TRAINING_COLUMNS
+from energy_consumption.datasets import TARGET_COLUMN_NAME, TRAINING_COLUMNS
 from energy_consumption.optimization_data import (
     DATASET_DIR,
     add_bus_days,

@@ -34,6 +34,16 @@ Using the `-u` flag will cause the `requirements.txt` to be recompiled according
 
 Each python project may contain a `scripts/` directory, where interactive files are located. These interactive `.py` work similarly to jupyter notebooks in the sense that cells of code can be executed in a desired order, state is persisted and output is immediatly visible. Running these interactive files in VSCode requires the python and the jupyter extensions to be installed.
 
+## Energy Model Comparison
+
+After setting up the `energy-comsumption` project, run the comparison from the repository root:
+
+```bash
+apps/energy-comsumption/.energy-comsumption-venv/bin/energy-consumption-compare --coverage-probability 0.95
+```
+
+The run uses a reproducible random 80/20 holdout, five shuffled CV folds, random seed 42, and the configured search budget. Results and cache files are written under `apps/energy-comsumption/results/`, which is gitignored. Use `--help` to see options for the coverage probability, data path, and output directory.
+
 # ZTBus Dataset
 
 Download the dataset from `https://www.research-collection.ethz.ch/entities/researchdata/61ac2f6e-2ca9-4229-8242-aed3b0c0d47c` and put it into the `datasets/` directory. The `metaData.csv` file contains metadata for each driving mission of the dataset. The zip files contain all values, recorded once per second in one csv file per mission. The paper can be found at `https://arxiv.org/pdf/2303.08667`, where e.g. the columns of the dataset are explained in detail.
