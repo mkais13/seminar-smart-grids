@@ -442,53 +442,46 @@ def format_clock(hour: float) -> str:
 def plot_active_vehicles(
     active: pd.DataFrame, title: str | None = None, save_path: pathlib.Path | None = None
 ) -> plt.Figure:
-    """Liniendiagramm der aktiven Fahrzeuge je Uhrzeit (statische Druckgrafik, helles Layout).
+    """Histogramm der aktiven Fahrzeuge je Stunde, Mittel über die Werktage (Druckgrafik).
 
-    Jeder Betriebstag als dünne graue Linie, das Mittel hervorgehoben; Beschriftung direkt an
-    den Linien, drei Werte beschriftet (Morgenspitze, Mittag, Abendspitze). ``save_path`` ist
+    Ein Balken je Stunde [h, h+1): Mittel der Rasterwerte (z. B. 15-min-Schritte) innerhalb
+    der Stunde, gemittelt über die Werktage. Beschriftet sind die höchsten Stundenbalken
+    morgens (05-10 Uhr) und abends (15-21 Uhr) sowie das Mittel 09-15 Uhr. ``save_path`` ist
     der Dateipfad ohne Endung; gespeichert werden PNG und PDF.
     """
     day_columns = [column for column in active.columns if column != "mean"]
-    summary = summarize_active_vehicles(active)
+    within_range = active.index < active.index.max()  # letzter Rasterpunkt (26:00) gehört zu keiner Stunde
+    hourly = active.loc[within_range, "mean"].groupby(np.floor(active.index[within_range])).mean()
     fig, ax = plt.subplots(figsize=(8, 4.5), dpi=150)
 
-    for column in day_columns:
-        ax.plot(active.index, active[column], color=COLOR_CHROME, linewidth=0.8, zorder=1)
-    ax.plot(active.index, active["mean"], color=COLOR_MEAN, linewidth=2, zorder=3)
-
-    # Direktbeschriftung statt Legende
-    ax.annotate(
-        "Mittel Werktage", (active.index[-1], active["mean"].iloc[-1]), xytext=(0, 8),
-        textcoords="offset points", ha="right", va="bottom", fontsize=8, color=COLOR_TEXT,
-    )
-    labelled_day = active[day_columns].iloc[:, 0]
-    label_hour = 21.75
-    ax.annotate(
-        "einzelne Werktage", (label_hour, labelled_day.loc[label_hour]), xytext=(0, 8),
-        textcoords="offset points", ha="left", va="bottom", fontsize=8, color=COLOR_SECONDARY,
+    ax.bar(
+        hourly.index, hourly, width=1.0, align="edge", color=COLOR_MEAN,
+        edgecolor="white", linewidth=1.0, zorder=3,
     )
 
     # Höchstens drei Werte beschriften
     arrow = {"arrowstyle": "-", "color": COLOR_SECONDARY, "linewidth": 0.6, "shrinkA": 0, "shrinkB": 2}
-    for hour, value in (summary["morning_peak"], summary["evening_peak"]):
+    for first_hour, last_hour in ((5, 9), (15, 20)):
+        window = hourly.loc[first_hour:last_hour]
+        hour, value = window.idxmax(), window.max()
         ax.annotate(
-            f"Spitze {value:.0f}", (hour, value), xytext=(0, 22), textcoords="offset points",
+            f"Spitze {value:.0f}", (hour + 0.5, value), xytext=(0, 22), textcoords="offset points",
             ha="center", va="bottom", fontsize=8, color=COLOR_TEXT, arrowprops=arrow,
         )
-    midday_value = summary["midday_mean"]
+    midday_value = hourly.loc[9:14].mean()
     ax.plot([9, 15], [midday_value, midday_value], color=COLOR_SECONDARY, linewidth=0.8, linestyle=(0, (3, 2)), zorder=4)
     ax.annotate(
-        f"Mittag (09–15 Uhr) Ø {midday_value:.0f}", (12, midday_value), xytext=(0, -14),
-        textcoords="offset points", ha="center", va="top", fontsize=8, color=COLOR_TEXT,
+        f"Mittag (09–15 Uhr) Ø {midday_value:.0f}", (12, midday_value), xytext=(0, 6),
+        textcoords="offset points", ha="center", va="bottom", fontsize=8, color=COLOR_TEXT,
     )
 
     # Achsen und zurückhaltende Gestaltung
     ticks = np.arange(4, 27, 2)
     ax.set_xticks(ticks, [format_clock(tick) for tick in ticks])
     ax.set_xlim(4, 26)
-    ax.set_ylim(0, active[day_columns].to_numpy().max() * 1.25)
+    ax.set_ylim(0, hourly.max() * 1.25)
     ax.set_xlabel("Uhrzeit (Betriebstag)", color=COLOR_SECONDARY)
-    ax.set_ylabel("Fahrzeuge im Einsatz", color=COLOR_SECONDARY)
+    ax.set_ylabel(f"Fahrzeuge im Einsatz (Mittel über {len(day_columns)} Werktage)", color=COLOR_SECONDARY)
     ax.set_axisbelow(True)
     ax.grid(axis="y", color=COLOR_GRID, linewidth=0.6)
     ax.grid(axis="x", visible=False)
