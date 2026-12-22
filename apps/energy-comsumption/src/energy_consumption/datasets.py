@@ -18,8 +18,6 @@ RELEVANT_COLUMNS = [
     "drivenDistance",
     "busRoute",
     "temperature_ambient_mean",
-    "itcs_numberOfPassengers_mean",
-    "status_gridIsAvailable_mean",
 ]
 ROAD_TIME_COLUMN_NAME = "roadTime"
 MONTH_COLUMN_NAME = "month"

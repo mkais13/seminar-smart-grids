@@ -92,6 +92,7 @@ def run_comparison(
 
     config: dict[str, Any] = {
         "coverage_probability": coverage_probability,
+        "training_columns": TRAINING_COLUMNS,
         "test_size": test_size,
         "cv_folds": cv_folds,
         "n_iter": n_iter,

@@ -27,10 +27,8 @@ FEATURE_LABELS = {
     "busNumber": "Bus (codiert)",
     "busRoute": "Linie (codiert)",
     "drivenDistance": "Fahrtdistanz",
-    "itcs_numberOfPassengers_mean": "Mittlere Passagierzahl",
     "month": "Monat",
     "roadTime": "Fahrtdauer",
-    "status_gridIsAvailable_mean": "Oberleitungsverfügbarkeit",
     "temperature_ambient_mean": "Umgebungstemperatur",
     "weekday": "Wochentag",
 }
