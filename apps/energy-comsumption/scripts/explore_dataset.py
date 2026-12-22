@@ -147,12 +147,6 @@ def plot_energy_histograms_by_conditions(metadata: pd.DataFrame) -> Path:
             None,
         ),
         (
-            "Mittlere Passagierzahl",
-            metadata["itcs_numberOfPassengers_mean"],
-            "Personen",
-            None,
-        ),
-        (
             "Fahrtdauer",
             metadata[ROAD_TIME_COLUMN_NAME] / 3600,
             "h",
@@ -160,7 +154,7 @@ def plot_energy_histograms_by_conditions(metadata: pd.DataFrame) -> Path:
         ),
     ]
 
-    figure, axes = plt.subplots(2, 2, figsize=(7.1, 5.2), sharex=True, sharey=True)
+    figure, axes = plt.subplots(1, 3, figsize=(7.1, 3.2), sharex=True, sharey=True)
     axes_flat = axes.ravel()
     energy_values = energy.dropna().to_numpy(dtype=float)
     energy_bins = refined_fd_bins(energy_values)
@@ -206,18 +200,17 @@ def plot_energy_histograms_by_conditions(metadata: pd.DataFrame) -> Path:
         axis.legend(
             frameon=False,
             loc="upper right",
-            fontsize=7,
+            fontsize=6,
             handlelength=1.3,
             labelspacing=0.2,
         )
         style_axes(axis)
 
-    for axis in axes[1, :]:
+    for axis in axes:
         axis.set_xlabel("Energieverbrauch (kWh)")
-    for axis in axes[:, 0]:
-        axis.set_ylabel("Anzahl Fahrten")
+    axes[0].set_ylabel("Anzahl Fahrten")
 
-    figure.tight_layout(h_pad=1.0, w_pad=0.8)
+    figure.tight_layout(w_pad=0.8)
     output_path = save_paper_figure(figure, "energy-consumption-by-conditions")
     plt.close(figure)
     return output_path
