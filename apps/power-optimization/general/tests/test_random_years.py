@@ -1,5 +1,3 @@
-"""Tests für general.random_years (Optimierung vieler Zufallsjahre)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -45,7 +43,6 @@ def test_same_bus_days_are_drawn_for_every_quantile():
 def test_infeasible_years_count_in_the_median():
     assert median_power([10.0, 20.0, 30.0, np.inf, np.inf]) == 30.0
     assert median_power([10.0, np.inf, np.inf]) == np.inf
-    # Bedarf 50 übersteigt die Kapazität im zweiten Jahr
     powers = optimize_random_years([[8.0, 50.0], [8.0, 8.0]], DepotParams(40.0, 8))
     assert powers[0] == pytest.approx(1.0, abs=2e-3)
     assert powers[1] == np.inf

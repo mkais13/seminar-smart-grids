@@ -11,14 +11,15 @@ Ermittelt die kleinste konstante Nachtladeleistung, mit der ein Bus-Speicher (Ka
         cd apps/energy-comsumption
         python scripts/prepare_optimization_data.py
 
-   Das Skript lädt bei Bedarf das Zürcher Wetter (`dataset/weather_zurich_daily.csv`) und schreibt nach `dataset/` je Referenzjahr (1996, 2010, 2022) `bus_day_demand_<year>.csv` (Auslegung: je Datum eine Zeile je passendem Busstag, Tagesbedarf mit Quantil 50/90/95/99 % je Fahrt), `daily_demand_<year>.csv` (Vergleichsprofile; Spalten `date`, `weekday`, `month`, `temperature_c`, `energy_q50_kwh`, `energy_q90_kwh`, `energy_q95_kwh`, `energy_q100_kwh`, `energy_mean_kwh`) und `daily_demand_eval_samples_<year>.npy` (unabhängige Evaluationssamples, Tage × 500).
+   Das Skript lädt bei Bedarf das Zürcher Wetter (`dataset/weather_zurich_daily.csv`) und schreibt nach `dataset/` je Referenzjahr (1996, 2010, 2022) `bus_day_demand_<year>.csv` (Auslegung: je Datum eine Zeile je passendem Busstag, Tagesbedarf mit Quantil 50/90/95 % je Fahrt), `daily_demand_<year>.csv` (Durchschnittsprognose: `date`, `energy_mean_kwh`) und `daily_demand_eval_samples_<year>.npy` (unabhängige Evaluationssamples, Tage × 500).
 
 2. Auslegung und Auswertung (in diesem Verzeichnis):
 
         uv sync --all-packages
-        uv run --no-active --all-packages python main.py [--capacities KWH ...] [--night-hours H ...] [--intermediate-count N ...] [--intermediate-hours H ...] [--intermediate-power KW] [--quantiles Q ...] [--years Y ...] [--design-year Y] [--n-years N]
+        uv run --no-active --all-packages python main.py
+        uv run --no-active --all-packages python analysis_optimization.py
 
-   Standard: Kapazitäten 534/588/712/777 kWh (installierte Kapazität realer Gelenkbusse: MAN Lion's City 18 E mit 6 bzw. 8 Packs, Mercedes-Benz eCitaro G NMC3 bzw. NMC4; Quellen in `main.py`), 8 Nachtstunden, keine oder eine Zwischenladung mit 0,5/1/2 h bei 150 kW, Quantile je Fahrt 50/90/95/99 %, Auslegungsjahr 2010 (1996 und 2022 nur zum Vergleich), je 10 000 Jahre für Auslegung und Bewertung. Laufzeit ca. 1,5 Minuten.
+   Standard: Kapazitäten 534/588/712/777 kWh (installierte Kapazität realer Gelenkbusse: MAN Lion's City 18 E mit 6 bzw. 8 Packs, Mercedes-Benz eCitaro G NMC3 bzw. NMC4), 8 Nachtstunden, keine oder eine Zwischenladung mit 0,5/1/2 h bei 150 kW, Quantile je Fahrt 50/90/95 %, Auslegungsjahr 2010 (1996 und 2022 nur zum Vergleich), je 10 000 Jahre für Auslegung und Bewertung. Laufzeit ca. 1 Minute. Die Werte stehen als Konstanten am Anfang von `main.py`.
 
 3. Tests: `uv run --no-active --all-packages pytest -q general/tests`
 
@@ -46,12 +47,8 @@ NGBoost-Modell aus Kapitel 4 (LogNormal, CRPS; Parameter in `optimization_data.S
 
 ## Ausgaben
 
-`main.py` schreibt `dataset/results.csv` (eine Zeile je Kapazität × Nachtstunden × Zwischenladung × Quantil: Median je Referenzjahr `power_kw_<year>`, Anteil machbarer Jahre `share_feasible_years`, `feasible`, `design_power_kw`, `design_year` und die Kennzahlen des Auslegungsjahres) und druckt vier Tabellen (Nachtstunden 8, sonst die erste angegebene): (a) Auslegungsleistung bei q95, (b) Auslegungsleistung und Anteil der Jahre mit Defizit je Quantil, (c) Defizitkennzahlen bei q95, (d) Vergleich der Referenzjahre bei q95.
+`main.py` schreibt `dataset/results.csv` (eine Zeile je Kapazität × Zwischenladung × Quantil: Median je Referenzjahr `power_kw_<year>`, Anteil machbarer Jahre `share_feasible_years`, `feasible`, `design_power_kw`, `design_year` und die Kennzahlen des Auslegungsjahres) und druckt vier Tabellen: (a) Auslegungsleistung bei q95, (b) Auslegungsleistung und Anteil der Jahre mit Defizit je Quantil, (c) Defizitkennzahlen bei q95, (d) Vergleich der Referenzjahre bei q95.
 
-## Analysen und ihre Ergebnisse
+## Auswertung
 
-Die Analysen sind reine Übersichtsskripte (nicht Teil der Pipeline); die Ergebnisse mit Zahlen stehen jeweils im Kommentarblock "ERGEBNIS" am Dateianfang.
-
-- `analysis_optimization.py` (hier): Template-Iteration gegen Bisektion (die Iteration überschießt, z. B. 82 statt 55 kW), verworfener Kapazitätsfaktor ×2/×3 (zu optimistisch, ca. 74-78 kW für jede Kapazität), Subtraktion der Zwischenenergie (nur gleichwertig, solange sie den Tagesbedarf nicht übersteigt), Referenzjahre (Begründung für 2010), Einfluss der Bootstrap-Parameter (diese Teile mit dem früheren q95-Tagesprofil), Vergleich mit einfacher Ladeplanung (höchster gemessener Busstag) und Durchschnittsprognose, Einfluss der Prognose sowie die Abbildung Quantil gegen Risiko.
-- `apps/energy-comsumption/scripts/analysis_weather_and_influence.py`: Wetterjahre und Einflussparameter (Temperatur, Wochentag, Monat) mit Seed-Replikaten.
-- `apps/energy-comsumption/scripts/analysis_data_and_model.py`: Daten, Modellgüte, Geschwindigkeitsvariante (schlechter), Validierung des Bootstraps.
+`analysis_optimization.py` vergleicht für 777 kWh die Ladeplanungen (einfache Ladeplanung, Durchschnittsprognose, Quantile), berechnet den Einfluss der Prognose und schreibt die Abbildung `dataset/figures/quantile-tradeoff.pdf`. `main.py` muss vorher gelaufen sein.
