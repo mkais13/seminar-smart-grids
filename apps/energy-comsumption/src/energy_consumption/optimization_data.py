@@ -265,3 +265,64 @@ def bootstrap_daily_energy(
         len(dates), number_of_draws
     )
     return BootstrapResult(daily_samples, drawn)
+
+
+def candidate_daily_energy(
+    model: NGBRegressor,
+    feature_values: np.ndarray,
+    bus_days_df: pd.DataFrame,
+    dates: pd.DatetimeIndex,
+    daily_temperature_c: np.ndarray,
+    quantiles: dict[str, float],
+    month_window: int = 1,
+) -> pd.DataFrame:
+    """Tagesenergie aller passenden Busstage je Datum, je Fahrt mit festem Quantil.
+
+    Passend sind Busstage mit gleichem Wochentag, Monat innerhalb +/- ``month_window``
+    (zirkulär) und höchstens ``MAX_OPERATING_HOURS`` Fahrzeit. Jede Fahrt wird mit
+    Temperatur, Monat und Wochentag des Datums vorhergesagt; das Quantil jeder Fahrt wird je
+    Busstag summiert. Da das Quantil fest ist, hat jeder Busstag je Datum genau einen Wert.
+    Zufallsjahre entstehen daraus durch Ziehen einer Zeile je Datum (general.random_years).
+
+    ``quantiles`` ordnet Spaltennamen einem Niveau zu, z. B. ``{"energy_q95_kwh": 0.95}``.
+    ``feature_values`` wie in ``bootstrap_daily_energy`` (Fahrten nach Busstag sortiert).
+    Rückgabe: eine Zeile je Datum und Busstag (date, bus_day, Quantilspalten).
+    """
+    counts = bus_days_df["n_missions"].to_numpy()
+    weekday = bus_days_df["weekday"].to_numpy()
+    month = bus_days_df["month"].to_numpy()
+    allowed = bus_days_df["operating_hours"].to_numpy() <= MAX_OPERATING_HOURS
+    mission_starts = np.cumsum(counts) - counts
+
+    pools = [
+        np.flatnonzero(
+            allowed
+            & (weekday == date.weekday())
+            & (circular_month_distance(month, date.month) <= month_window)
+        )
+        for date in dates
+    ]
+    bus_day = np.concatenate(pools)
+    date_index = np.repeat(np.arange(len(dates)), [len(pool) for pool in pools])
+
+    # eine Zeile je Fahrt jedes Kandidaten
+    missions = counts[bus_day]
+    candidate = np.repeat(np.arange(len(bus_day)), missions)
+    within = np.arange(missions.sum()) - np.repeat(np.cumsum(missions) - missions, missions)
+    rows = mission_starts[bus_day][candidate] + within
+    features = pd.DataFrame(feature_values[rows], columns=TRAINING_COLUMNS)
+    features["temperature_ambient_mean"] = (
+        np.asarray(daily_temperature_c, dtype=float)[date_index][candidate] + 273.15
+    )
+    features["month"] = dates.month.to_numpy()[date_index][candidate]
+    features["weekday"] = dates.day_of_week.to_numpy()[date_index][candidate]
+    distribution = model.pred_dist(features).dist
+
+    result = pd.DataFrame(
+        {"date": dates.strftime("%Y-%m-%d").to_numpy()[date_index], "bus_day": bus_day}
+    )
+    for name, level in quantiles.items():
+        result[name] = np.bincount(
+            candidate, weights=distribution.ppf(level), minlength=len(bus_day)
+        )
+    return result

@@ -8,7 +8,13 @@
 # Energiewert ziehen -> je Busstag summieren -> Verteilung der Tagesenergie.
 # Busstage mit mehr als 24 h Fahrzeit (einer von 1129) werden nicht gezogen.
 #
-# Je Datum werden N_SAMPLES + N_EVAL_SAMPLES Busstage in einem reproduzierbaren Bootstrap
+# AUSLEGUNG (bus_day_demand_<year>.csv): je Datum eine Zeile je passendem Busstag, jede Fahrt mit
+# festem Quantil (50/90/95 %) vorhergesagt und summiert. main.py in apps/power-optimization
+# setzt daraus 10000 Zufallsjahre zusammen, optimiert jedes und nimmt den Median. Die Spalte
+# energy_q95_mean_temperature_kwh rechnet alle Tage mit der Jahresmitteltemperatur (Einfluss
+# der Temperatur).
+#
+# BEWERTUNG UND VERGLEICH (daily_demand_*): Je Datum werden N_SAMPLES + N_EVAL_SAMPLES Busstage in einem reproduzierbaren Bootstrap
 # (Seed 42) gezogen. Die ersten N_SAMPLES bilden das DESIGNSET (Quantile q50/q90/q95/q100,
 # Spalten energy_q*_kwh), die übrigen N_EVAL_SAMPLES das unabhängige EVALUATIONSSET.
 #
@@ -20,6 +26,9 @@
 # Vergleichsvariante in apps/power-optimization/analysis_optimization.py, Teil 6).
 #
 # Schreibt nach <repo-root>/dataset/:
+#   bus_day_demand_<year>.csv             date, bus_day, energy_q50_kwh, energy_q90_kwh,
+#                                         energy_q95_kwh, energy_q99_kwh,
+#                                         energy_q95_mean_temperature_kwh
 #   daily_demand_<year>.csv               date, weekday, month, temperature_c, energy_q*_kwh,
 #                                         energy_mean_kwh
 #   daily_demand_eval_samples_<year>.npy  Form (Tage, N_EVAL_SAMPLES), float32
@@ -34,6 +43,7 @@ from energy_consumption.optimization_data import (
     MAX_OPERATING_HOURS,
     add_bus_days,
     bootstrap_daily_energy,
+    candidate_daily_energy,
     load_model_data_with_dates,
     load_zurich_daily_weather,
     train_mission_model,
@@ -45,6 +55,13 @@ N_SAMPLES = 500  # Designset: Bootstrap-Ziehungen (Busstage) je Referenzdatum
 N_EVAL_SAMPLES = 500  # unabhängiges Evaluationsset je Referenzdatum
 DESIGN_QUANTILES = {"q50": 0.5, "q90": 0.9, "q95": 0.95}  # q100 = empirisches Maximum
 SEED = 42
+# Quantil je Fahrt für die Zufallsjahre (Auslegung)
+MISSION_QUANTILES = {
+    "energy_q50_kwh": 0.5,
+    "energy_q90_kwh": 0.9,
+    "energy_q95_kwh": 0.95,
+    "energy_q99_kwh": 0.99,
+}
 
 # %% Daten laden, Modell auf allen Fahrten trainieren
 prepared_df, missions_df = load_model_data_with_dates()
@@ -61,6 +78,26 @@ rng = np.random.default_rng(SEED)
 for year in REFERENCE_YEARS:
     dates = pd.date_range(f"{year}-01-01", f"{year}-12-31", freq="D")
     temperature_c = weather_mean_c.reindex(dates).to_numpy()
+    candidates_df = candidate_daily_energy(
+        model,
+        feature_values,
+        bus_days_df,
+        dates,
+        temperature_c,
+        MISSION_QUANTILES,
+        SEASON_WINDOW_MONTHS,
+    )
+    mean_temperature_df = candidate_daily_energy(
+        model,
+        feature_values,
+        bus_days_df,
+        dates,
+        np.full(len(dates), temperature_c.mean()),
+        {"energy_q95_mean_temperature_kwh": 0.95},
+        SEASON_WINDOW_MONTHS,
+    )
+    candidates_df = candidates_df.merge(mean_temperature_df, on=["date", "bus_day"])
+    candidates_df.to_csv(DATASET_DIR / f"bus_day_demand_{year}.csv", index=False)
     bootstrap = bootstrap_daily_energy(
         model,
         feature_values,

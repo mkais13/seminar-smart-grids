@@ -17,7 +17,7 @@ def depot(capacity_kwh=150.0, intermediate_count=1) -> DepotParams:
 def test_deterministic_deficit_by_hand():
     # C = 10, P = 2, 8 h -> 16 kWh pro Nacht. Tag 0 (Bedarf 6) startet, Rest 4. Tag 1 (Bedarf 30):
     # Start min(10, 4 + 16) = 10, Defizit 20.
-    result = evaluate_design(2.0, DepotParams(10.0, 8), [[6.0], [30.0]], n_years=5)
+    result = evaluate_design(2.0, DepotParams(10.0, 8), [[6.0], [30.0]], n_years=5, warm_up=False)
     assert result["share_years_with_deficit"] == pytest.approx(1.0)
     assert result["mean_deficit_days"] == pytest.approx(1.0)
     assert result["p95_deficit_days"] == pytest.approx(1.0)
@@ -33,7 +33,9 @@ def test_constant_samples_match_deterministic_simulation(intermediate_count, nig
     samples = np.repeat(demand[:, None], 4, axis=1)
 
     simulation = simulate_storage(demand, night_power_kw, params)
-    result = evaluate_design(night_power_kw, params, samples, n_years=25, rng_seed=3)
+    result = evaluate_design(
+        night_power_kw, params, samples, n_years=25, rng_seed=3, warm_up=False
+    )
 
     days_with_deficit = int(np.sum(simulation.deficit_kwh > DEFICIT_TOLERANCE_KWH))
     assert result["mean_deficit_days"] == pytest.approx(days_with_deficit)
@@ -41,6 +43,19 @@ def test_constant_samples_match_deterministic_simulation(intermediate_count, nig
     assert result["mean_unserved_kwh"] == pytest.approx(simulation.deficit_kwh.sum())
     assert result["max_deficit_kwh"] == pytest.approx(simulation.max_deficit_kwh)
     assert result["share_years_with_deficit"] == (1.0 if days_with_deficit else 0.0)
+
+
+def test_warm_up_removes_deficit_of_empty_start():
+    # C = 100, 10 kWh pro Nacht. Tag 0 (Bedarf 12) hat bei leerem Start ein Defizit von 2; im
+    # laufenden Betrieb bleibt vom Vortag (Bedarf 0) genug übrig. Der Median von Tag 0 ist 0,
+    # daher beginnt die Simulation dort.
+    samples = np.array([[0.0, 0.0, 12.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]])
+    params = DepotParams(100.0, 10)
+    cold = evaluate_design(1.0, params, samples, n_years=200, warm_up=False)
+    warm = evaluate_design(1.0, params, samples, n_years=200)
+    assert 0.0 < cold["share_years_with_deficit"] < 1.0
+    assert cold["max_deficit_kwh"] == pytest.approx(2.0)
+    assert warm["share_years_with_deficit"] == 0.0
 
 
 def test_intermediate_charge_reduces_deficit():
@@ -64,8 +79,10 @@ def test_no_deficit_at_optimal_power_for_maximum_demand(seed, intermediate_count
     result = evaluate_design(optimum.power_kw, params, samples, n_years=200, rng_seed=1)
     assert result["share_years_with_deficit"] == 0.0
     assert result["max_deficit_kwh"] == 0.0
-    # deutlich weniger Leistung ergibt Defizite
-    low = evaluate_design(0.5 * optimum.power_kw, params, samples, n_years=200, rng_seed=1)
+    # deutlich weniger Leistung ergibt Defizite (bei leerem Start, wie in der Optimierung)
+    low = evaluate_design(
+        0.5 * optimum.power_kw, params, samples, n_years=200, rng_seed=1, warm_up=False
+    )
     assert low["max_deficit_kwh"] > 0.0
 
 

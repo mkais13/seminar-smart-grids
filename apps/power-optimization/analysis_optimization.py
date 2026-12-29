@@ -1,4 +1,7 @@
-# ERGEBNIS (Messwerte aus einem Lauf; q95-Bedarf, 8 h Nacht, nan = unzulässig)
+# ERGEBNIS (Messwerte aus einem Lauf; 8 h Nacht, nan = unzulässig)
+# Teil 1 bis 5 rechnen mit EINEM Jahresprofil, dem q95 des Tagesbedarfs je Datum (Verfahren bis
+# 29.12.2026). Die Auslegung in main.py nimmt seitdem das Quantil JE FAHRT und den Median aus
+# 10000 Zufallsjahren; damit rechnen Teil 6 bis 8.
 # Konfigurationen: S780 / S500 = Speicher 780 / 500 kWh ohne Zwischenladung; D780_n1_1h =
 # 780 kWh mit einer 1-h-Zwischenladung (150 kW); D500_n2_1h = 500 kWh mit zwei 1-h-Zwischenladungen.
 # Die Entscheidung, welche Parameter im Kern bleiben, steht in
@@ -8,8 +11,8 @@
 # und Oberleitungsverfügbarkeit, inkl. Monat und Wochentag; Parameter nach erneutem
 # Modellvergleich unverändert), Wetter Open-Meteo Modell ERA5, Bootstrap ohne Ausweichregel und
 # ohne den Busstag mit mehr als 24 h Fahrzeit (Bus 183, 26.05.2022, 886 kWh). Dieser eine von
-# 1129 Busstagen ändert die Leistung um höchstens 5 %, hätte aber die meisten Defizite verursacht
-# (777 kWh, 1 x 1 h: 29 statt 9 % der Jahre mit Defizit).
+# 1129 Busstagen ändert die Leistung kaum, hätte aber die meisten Defizite verursacht
+# (777 kWh, 1 x 1 h, Verfahren aus main.py: 22 statt 6 % der Jahre mit Defizit).
 #
 # 1. Template-Iteration gegen Bisektion: Die Iteration überschießt, weil eine höhere Leistung
 #    auch alle vorangehenden Tage mitlädt und sie nie sinkt. Beispiel Bedarf 10, 100, 10, 10, 10
@@ -20,8 +23,8 @@
 #
 # 2. Kapazitätsfaktor (Kapazität x2 / x3, ein Segment je Tag; früheres Modell der
 #    Zwischenladung), Kapazitäten 534/588/712/777 kWh: Auslegungsleistung 74.3-77.7 kW für JEDE
-#    Kapazität (x2: 77.7 / 77.4 / 76.7 / 76.4; x3: 76.2 / 75.8 / 74.8 / 74.3), mit 0.12-0.18
-#    Defizittagen je Jahr. Der Faktor lässt den Speicher über mehrere Tage puffern und
+#    Kapazität (x2: 77.7 / 77.4 / 76.7 / 76.4; x3: 76.2 / 75.8 / 74.8 / 74.3), ohne
+#    Defizittage in der Bewertung. Der Faktor lässt den Speicher über mehrere Tage puffern und
 #    bildet keine Zwischenladung ab; zu optimistisch, weil die Kapazität nicht die Leistung
 #    bestimmt. Das Depotmodell mit realer Kapazität liefert bei 777 kWh 59.5 kW (n=1, 1 h) und
 #    40.2 kW (n=2, 1 h); bei 712 kWh 59.8 / 40.4 kW, bei 588 kWh 63.3 / 40.9 kW, bei 534 kWh
@@ -71,19 +74,23 @@
 #    ersetzt, extra_capacity_kwh entfällt. Die MIN_POOL-Ausweichregel (betraf 4-5 Daten je
 #    Jahr, Sonntage im Januar) ist seit 21.12.2026 entfernt.
 
-# 7. Vergleich der Ladeplanungen (Skriptteil 6; 2010, 8 h Nacht, 1000 synthetische Jahre). Einfach =
+# 7. Vergleich der Ladeplanungen (Skriptteil 6; 2010, 8 h Nacht, je 10000 Zufallsjahre). Einfach =
 #    höchster gemessener Busstag 745.8 kWh (Bus 183, 31.12.2019) an einem Tag gedeckt; ein Busstag
-#    mit mehr als 24 h Fahrzeit (26.05.2022, 886 kWh) ist ausgeschlossen. kW / Jahre mit Defizit /
-#    Defizittage je Jahr, 777 kWh:
-#                          einfach             Durchschnitt          q95
-#      ohne Zwischenl.     93.2 / 11 % / 0.12  47.8 / 100 % / 21.4   79.6 / 18 % / 0.20
-#      1 x 0.5 h           83.8 /  0 % / 0.00  38.2 / 100 % / 18.3   69.2 /  9 % / 0.09
-#      1 x 1 h             74.5 /  0 % / 0.00  28.6 / 100 % / 16.2   59.5 /  9 % / 0.09
-#      1 x 2 h             55.7 /  0 % / 0.00  14.1 /  93 % /  6.5   40.2 / 12 % / 0.12
-#    => q95 braucht 15-28 % weniger Leistung als die einfache Planung, dafür haben 9-18 % der
-#    Jahre ein (kleines) Defizit; die einfache Planung ist mit Zwischenladung praktisch
-#    defizitfrei. Die Auslegung auf den Durchschnitt versagt in fast jedem Jahr.
-#    588 kWh mit 1 x 1 h ist mit q95 (63.3 kW) machbar, mit der einfachen Planung nicht.
+#    mit mehr als 24 h Fahrzeit (26.05.2022, 886 kWh) ist ausgeschlossen. kW / Jahre mit Defizit,
+#    777 kWh:
+#                          einfach        Durchschnitt    q90            q95
+#      ohne Zwischenl.     93.2 / 12 %    47.8 / 100 %    79.6 / 14 %    83.4 / 12 %
+#      1 x 0.5 h           83.8 / 0.3 %   38.2 / 100 %    58.1 / 13 %    60.8 /  7 %
+#      1 x 1 h             74.5 /  0 %    28.6 / 100 %    44.8 / 12 %    47.0 /  6 %
+#      1 x 2 h             55.7 /  0 %    14.1 /  86 %    22.4 / 12 %    24.0 /  6 %
+#    => q95 braucht mit Zwischenladung 28-57 % weniger Leistung als die einfache Planung (ohne
+#    11 %), dafür haben 6-7 % der Jahre ein Defizit. Ohne Zwischenladung sind bei 777 kWh nur 60 %
+#    der Jahre machbar; alle übrigen scheitern an einem einzigen Busstag (Bus-Datum 21.01.2022,
+#    zweite Fahrt ab 23:35 UTC).
+#
+# 8. Einfluss der Prognose (Skriptteil 7; 777 kWh, ohne / 1 x 1 h, kW): q95 je Fahrt 83.4 / 47.0,
+#    q50 63.8 / 37.9, aus der Verteilung gezogen 65.1 / 38.5, q95 mit Jahresmitteltemperatur
+#    62.1 / 37.6.
 
 # Aufruf: uv run --no-active --all-packages python analysis_optimization.py
 # (Laufzeit unter 1 Minute). Voraussetzung: prepare_optimization_data.py und
@@ -92,14 +99,24 @@
 #
 # Teile: 1 Template-Iteration gegen Bisektion, 2 Kapazitätsfaktor (verworfenes Modell),
 # 3 Subtraktion der Zwischenenergie, 4 Referenzjahre, 5 Einfluss der Bootstrap-Parameter,
-# 6 Vergleich mit einfacher Ladeplanung und Durchschnittsprognose.
+# 6 Vergleich mit einfacher Ladeplanung und Durchschnittsprognose, 7 Einfluss der Prognose,
+# 8 Abbildung Quantil gegen Risiko (dataset/figures/quantile-tradeoff.pdf; main.py vorher ausführen).
 
 # %%
 import pathlib
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from general import DepotParams, evaluate_design, optimize_night_power, simulate_storage
+from general import (
+    DepotParams,
+    draw_random_years,
+    evaluate_design,
+    median_power,
+    optimize_night_power,
+    optimize_random_years,
+    simulate_storage,
+)
 
 # <repo-root>/dataset (diese Datei liegt in <repo-root>/apps/power-optimization)
 DATASET_DIR = pathlib.Path(__file__).resolve().parents[2] / "dataset"
@@ -363,11 +380,14 @@ for variant in VARIANTS[1:]:
 print(pd.DataFrame(decision_rows).round(2).to_string(index=False))
 
 # %% 6: Vergleich der Ladeplanungen (Auslegungsjahr, gleiche Monte-Carlo-Bewertung)
-# einfach:      höchster gemessener Busstag E_max muss mit leerem Speicher zu Tagesbeginn an einem
-#               Tag gedeckt werden; ohne Zwischenladung ist das P = E_max / h_N. Kein Übertrag aus
-#               Vortagen.
-# Durchschnitt: Bisektion wie main.py, Bedarf = Mittelwert der Designsamples je Tag.
-# q95:          Bisektion wie main.py, Bedarf = 95-%-Quantil je Tag (probabilistische Auslegung).
+# einfach:       höchster gemessener Busstag E_max muss mit leerem Speicher zu Tagesbeginn an einem
+#                Tag gedeckt werden; ohne Zwischenladung ist das P = E_max / h_N. Kein Übertrag aus
+#                Vortagen.
+# Durchschnitt:  eine Bisektion, Bedarf = Mittelwert der Designsamples je Tag.
+# q90, q95:      Verfahren aus main.py: Median aus N_YEARS Zufallsjahren, Quantil je Fahrt.
+N_YEARS = 10_000  # wie main.py
+DESIGN_SEED = 1  # wie main.py
+COMBINATIONS = [(0, 0.0), (1, 0.5), (1, 1.0), (1, 2.0)]
 MAX_OPERATING_HOURS = 24  # längere "Busstage" sind Artefakte der Zuordnung über das Startdatum
 
 
@@ -402,24 +422,106 @@ print(
 )
 profile_df = pd.read_csv(DATASET_DIR / f"daily_demand_{DESIGN_YEAR}.csv")
 eval_samples = np.load(DATASET_DIR / f"daily_demand_eval_samples_{DESIGN_YEAR}.npy")
-planning_demands = {
-    "einfach": np.array([peak_day["energy_kwh"]]),
-    "Durchschnitt": profile_df["energy_mean_kwh"].to_numpy(),
-    "q95": profile_df["energy_q95_kwh"].to_numpy(),
-}
+bus_day_demand_df = pd.read_csv(DATASET_DIR / f"bus_day_demand_{DESIGN_YEAR}.csv")
+
+
+def random_years(column: str) -> np.ndarray:
+    """N_YEARS Zufallsjahre aus einer Spalte der Busstagbedarfe (gleiche Busstage je Spalte)."""
+    candidates = [day.to_numpy() for _, day in bus_day_demand_df.groupby("date")[column]]
+    return draw_random_years(candidates, N_YEARS, DESIGN_SEED)
+
+
+def median_design(demand_kwh: np.ndarray, params: DepotParams) -> float:
+    """Median der Nachtleistung aller Zufallsjahre [kW]; nan, wenn nicht machbar."""
+    power_kw = median_power(optimize_random_years(demand_kwh, params))
+    return power_kw if np.isfinite(power_kw) else float("nan")
+
+
+years_q90 = random_years("energy_q90_kwh")
+years_q95 = random_years("energy_q95_kwh")
 rows = []
 for capacity in CAPACITIES_KWH:
-    for count, hours in ((0, 0.0), (1, 0.5), (1, 1.0), (1, 2.0)):
+    for count, hours in COMBINATIONS:
         params = DepotParams(capacity, NIGHT_HOURS, count, hours, INTERMEDIATE_POWER_KW)
-        simple_kw = design_power(planning_demands["einfach"], params)
-        for name, demand in planning_demands.items():
-            power_kw = design_power(demand, params)
+        powers = {
+            "einfach": design_power(np.array([peak_day["energy_kwh"]]), params),
+            "Durchschnitt": design_power(profile_df["energy_mean_kwh"].to_numpy(), params),
+            "q90": median_design(years_q90, params),
+            "q95": median_design(years_q95, params),
+        }
+        for name, power_kw in powers.items():
             row = {"C": capacity, "n": count, "t_h": hours, "Planung": name, "P_kw": power_kw}
             if not np.isnan(power_kw):
-                evaluation = evaluate_design(power_kw, params, eval_samples)
-                row["zu einfach_%"] = relative_difference_percent(power_kw, simple_kw)
+                evaluation = evaluate_design(power_kw, params, eval_samples, N_YEARS)
+                deficit_days = evaluation["mean_deficit_days"]
+                row["zu einfach_%"] = relative_difference_percent(power_kw, powers["einfach"])
                 row["Jahre mit Defizit_%"] = 100 * evaluation["share_years_with_deficit"]
-                row["Defizittage/a"] = evaluation["mean_deficit_days"]
-                row["ungedeckt_kWh/a"] = evaluation["mean_unserved_kwh"]
+                row["Defizittage/10a"] = 10 * deficit_days
+                row["kWh je Defizittag"] = (
+                    evaluation["mean_unserved_kwh"] / deficit_days if deficit_days else np.nan
+                )
             rows.append(row)
 print(pd.DataFrame(rows).round(2).to_string(index=False, na_rep="-"))
+
+# %% 7: Einfluss der Prognose (777 kWh): Median der Zufallsjahre bei veränderter Prognose
+print(f"\n=== 7: Einfluss der Prognose (777 kWh, {N_YEARS} Zufallsjahre) ===")
+forecasts = {
+    "q95 je Fahrt (verwendet)": years_q95,
+    "q50 je Fahrt": random_years("energy_q50_kwh"),
+    "je Fahrt aus der Verteilung gezogen": draw_random_years(
+        list(eval_samples.astype(float)), N_YEARS, DESIGN_SEED
+    ),
+    "q95, Jahresmitteltemperatur": random_years("energy_q95_mean_temperature_kwh"),
+}
+rows = []
+for name, demand in forecasts.items():
+    row = {"Prognose": name, "Jahresbedarf_MWh": demand.sum(axis=0).mean() / 1000}
+    for count, hours in COMBINATIONS:
+        params = DepotParams(777.0, NIGHT_HOURS, count, hours, INTERMEDIATE_POWER_KW)
+        row[f"n={count}, {hours:g} h"] = median_design(demand, params)
+    rows.append(row)
+print(pd.DataFrame(rows).round(1).to_string(index=False, na_rep="-"))
+
+# %% 8: Abbildung Quantil je Fahrt gegen Defizittage (aus results.csv, main.py muss gelaufen sein)
+results_df = pd.read_csv(DATASET_DIR / "results.csv")
+results_df = results_df[
+    (results_df["capacity_kwh"] == 777)
+    & (results_df["night_hours"] == NIGHT_HOURS)
+    & results_df["quantile"].isin([50, 90, 95])
+]
+FIGURE_PATH = DATASET_DIR / "figures" / "quantile-tradeoff.pdf"
+figure, axis = plt.subplots(figsize=(6.3, 3.0))
+for count, hours, label, color, marker in (
+    (0, 0.0, "ohne Zwischenladung", "#B5533C", "o"),
+    (1, 1.0, "1 × 1 h", "#2F6F6B", "s"),
+    (1, 2.0, "1 × 2 h", "#4C72A8", "^"),
+):
+    line = results_df[
+        (results_df["intermediate_count"] == count) & (results_df["intermediate_hours"] == hours)
+    ].sort_values("quantile")
+    days = 10 * line["mean_deficit_days"]
+    axis.plot(days, line["design_power_kw"], marker=marker, color=color, markersize=5, label=label)
+    for x, y, quantile in zip(days, line["design_power_kw"], line["quantile"], strict=True):
+        # 90 und 95 % liegen ohne Zwischenladung dicht beieinander: 95 % links beschriften
+        offset = (-24, 4) if (count, quantile) == (0, 95) else (5, 4)
+        axis.annotate(
+            f"{quantile} %", (x, y), xytext=offset, textcoords="offset points", fontsize=8, color=color
+        )
+axis.set_xscale("log")
+axis.set_xticks([1, 2, 5, 10, 20])
+axis.xaxis.set_major_formatter(lambda value, _: f"{value:g}")
+axis.xaxis.set_minor_formatter(lambda value, _: "")
+axis.set(
+    xlim=(0.7, 25),
+    ylim=(0, 95),
+    xlabel="Defizittage in 10 Jahren (logarithmisch)",
+    ylabel="Nachtladeleistung $P$ (kW)",
+)
+axis.spines[["top", "right"]].set_visible(False)
+axis.grid(axis="y", color="#e5e5e5", linewidth=0.8)
+axis.set_axisbelow(True)
+axis.legend(frameon=False, fontsize=8, loc="lower left", bbox_to_anchor=(0, 1), ncol=3)
+figure.tight_layout()
+FIGURE_PATH.parent.mkdir(exist_ok=True)
+figure.savefig(FIGURE_PATH)
+print(f"\nGespeichert: {FIGURE_PATH}")
