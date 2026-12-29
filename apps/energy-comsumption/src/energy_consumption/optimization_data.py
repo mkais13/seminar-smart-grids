@@ -1,6 +1,6 @@
 """Hilfsfunktionen für die Bedarfsaufbereitung (scripts/prepare_optimization_data.py).
 
-Bewusst getrennt von ``datasets.py`` gehalten; dieses Modul importiert nur daraus.
+Bewusst getrennt von ``datasets.py`` und ``training.py`` gehalten; dieses Modul importiert nur daraus.
 """
 
 import json
@@ -10,18 +10,22 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from ngboost import NGBRegressor
-from ngboost.distns import Gamma
+from ngboost.distns import LogNormal
+from ngboost.scores import CRPScore
+from sklearn.tree import DecisionTreeRegressor
 
 from energy_consumption.datasets import (
+    DEFAULT_RANDOM_STATE,
     PATH_TO_METADATA,
     TARGET_COLUMN_NAME,
     TRAINING_COLUMNS,
     load_and_prepare_metadata,
 )
+from energy_consumption.training import fit_selected_model
 
 DATASET_DIR = PATH_TO_METADATA.resolve().parent
 WEATHER_PATH = DATASET_DIR / "weather_zurich_daily.csv"
-# Zürich, Open-Meteo-Archiv (ERA5-Reanalyse, keine Stationsmessung)
+# Zürich, Open-Meteo-Archiv, Modell ERA5 (Reanalyse, keine Stationsmessung)
 WEATHER_LATITUDE = 47.3769
 WEATHER_LONGITUDE = 8.5417
 WEATHER_START_YEAR = 1991
@@ -32,6 +36,7 @@ WEATHER_URL = (
     f"&start_date={WEATHER_START_YEAR}-01-01&end_date={WEATHER_END_YEAR}-12-31"
     "&daily=temperature_2m_mean,temperature_2m_min,temperature_2m_max"
     "&timezone=Europe%2FZurich"
+    "&models=era5"  # reines ERA5, sonst mischt "best_match" ERA5, ERA5-Land und ECMWF IFS
 )
 
 
@@ -106,13 +111,18 @@ def load_zurich_daily_weather() -> pd.DataFrame:
     return pd.read_csv(WEATHER_PATH, parse_dates=["date"]).set_index("date")
 
 
+# Busstage mit mehr Fahrzeit sind keine realen Betriebstage, sondern entstehen durch die
+# Zuordnung der Fahrten über das Startdatum (betrifft nur Bus 183, 26.05.2022: 38.5 h, 886 kWh).
+MAX_OPERATING_HOURS = 24.0
+
+
 def add_bus_days(missions_df: pd.DataFrame) -> pd.DataFrame:
     """Fasst die Fahrten zu Busstagen zusammen (ein Busstag = ein Bus an einem Datum).
 
     Fügt ``missions_df`` die Spalte ``bus_day`` (laufende Nummer des Busstags) hinzu und
     gibt eine Tabelle mit einer Zeile je Busstag zurück: busNumber, date, weekday, month,
-    n_missions (Fahrten) und energy_kwh (Summe der Fahrten). Die Busstag-Nummern sind
-    aufsteigend sortiert, die Zeilen der Tabelle liegen in dieser Reihenfolge.
+    n_missions (Fahrten), energy_kwh und operating_hours (Summen der Fahrten). Die
+    Busstag-Nummern sind aufsteigend sortiert, die Zeilen der Tabelle liegen in dieser Reihenfolge.
     """
     missions_df["bus_day"] = missions_df.groupby(["busNumber", "date"]).ngroup()
     return missions_df.groupby("bus_day").agg(
@@ -122,32 +132,38 @@ def add_bus_days(missions_df: pd.DataFrame) -> pd.DataFrame:
         month=("month", "first"),
         n_missions=("bus_day", "size"),
         energy_kwh=("energyConsumption", "sum"),
+        operating_hours=("roadTime", lambda seconds: seconds.sum() / 3600),
     )
 
 
-def build_ngboost(
-    dist=Gamma,
-    n_estimators: int = 500,
-    learning_rate: float = 0.03,
-    random_state: int = 42,
-) -> NGBRegressor:
-    """Nicht trainierter NGBoost-Regressor (Einstellungen wie scripts/train_ngboost_model.py)."""
-    return NGBRegressor(
-        Dist=dist,
-        n_estimators=n_estimators,
-        learning_rate=learning_rate,
-        verbose=False,
-        random_state=random_state,
+# NGBoost-Modell aus Kapitel 4 (Modellvergleich in comparison.py, Lauf
+# run-coverage-0.950-1ce77f046299): Auswahl per zeitlich vorwärts gerichteter Kreuzvalidierung
+# auf dem Trainingsanteil (Pinball-Loss bei alpha = 0.95). Für die Bedarfsprofile wird dasselbe
+# Modell mit diesen Parametern auf allen Fahrten neu trainiert.
+SELECTED_NGBOOST_PARAMETERS = {
+    "Dist": LogNormal,
+    "Score": CRPScore,
+    "Base": DecisionTreeRegressor(max_depth=3, min_samples_leaf=20),
+    "n_estimators": 200,
+    "learning_rate": 0.03,
+    "minibatch_frac": 1.0,
+    "col_sample": 0.7,
+    "early_stopping_rounds": 10,
+}
+MODEL_COVERAGE_PROBABILITY = 0.95
+MODEL_RANDOM_STATE = DEFAULT_RANDOM_STATE
+
+
+def train_mission_model(features: pd.DataFrame, targets: pd.Series) -> NGBRegressor:
+    """Trainiert das Energiemodell je Fahrt aus Kapitel 4 (Merkmale TRAINING_COLUMNS, kWh)."""
+    return fit_selected_model(
+        "ngboost",
+        MODEL_COVERAGE_PROBABILITY,
+        MODEL_RANDOM_STATE,
+        SELECTED_NGBOOST_PARAMETERS,
+        features,
+        targets,
     )
-
-
-def train_mission_model(
-    features: pd.DataFrame, targets: pd.Series, dist=Gamma
-) -> NGBRegressor:
-    """Trainiert das Energiemodell je Fahrt (Merkmale: TRAINING_COLUMNS, Ziel in kWh)."""
-    model = build_ngboost(dist=dist)
-    model.fit(features, targets)
-    return model
 
 
 PREDICT_CHUNK_SIZE = 100_000  # Zeilen je pred_dist-Aufruf
@@ -159,12 +175,10 @@ class BootstrapResult:
 
     daily_samples: Tagesenergie [kWh], Form (Tage, number_of_draws).
     drawn_bus_days: gezogene Busstag-Indizes, Form (Tage, number_of_draws).
-    fallback_dates: Zahl der Daten, deren Kandidatenpool kleiner als ``min_pool`` war.
     """
 
     daily_samples: np.ndarray
     drawn_bus_days: np.ndarray
-    fallback_dates: int
 
 
 def circular_month_distance(month_a, month_b):
@@ -186,14 +200,15 @@ def bootstrap_daily_energy(
     condition_on_weekday: bool = True,
     month_window: int | None = 1,
     temperature_override_c: float | None = None,
-    min_pool: int = 10,
+    bus_day_in_pool: np.ndarray | None = None,
 ) -> BootstrapResult:
     """Bootstrap der Tagesenergie je Datum (Busstage ziehen, Fahrten vorhersagen, summieren).
 
     Je Datum werden ``number_of_draws`` historische Busstage gezogen (Kandidatenpool: gleicher
     Wochentag, falls ``condition_on_weekday``; Monat innerhalb +/- ``month_window``, zirkulär,
-    falls nicht None). Hat der Pool weniger als ``min_pool`` Busstage, wird nur nach Wochentag
-    (bzw. ohne Bedingung) gefiltert. Jede gezogene Fahrt wird mit der Tagesmitteltemperatur des
+    falls nicht None). ``bus_day_in_pool`` (bool je Busstag) schließt Busstage vom Ziehen aus
+    (None = alle erlaubt). Es gibt keine Ausweichregel: auch kleine Pools (min. 9 Busstage, Sonntage
+    im Januar) werden direkt verwendet. Jede gezogene Fahrt wird mit der Tagesmitteltemperatur des
     Datums (oder der konstanten ``temperature_override_c``) vorhergesagt und je Fahrt ein
     Energiewert aus der Verteilung gezogen; die Summe je gezogenem Busstag ist ein Tagessample.
 
@@ -210,21 +225,19 @@ def bootstrap_daily_energy(
 
     # Busstage je Datum ziehen
     drawn = np.empty((len(dates), number_of_draws), dtype=np.int64)
-    fallbacks = 0
     for i, date in enumerate(dates):
         if condition_on_weekday:
             base_mask = bus_day_weekday == date.weekday()
         else:
             base_mask = np.ones(len(bus_day_weekday), dtype=bool)
+        if bus_day_in_pool is not None:
+            base_mask = base_mask & bus_day_in_pool
         if month_window is None:
             pool = np.flatnonzero(base_mask)
         else:
             pool = np.flatnonzero(
                 base_mask & (circular_month_distance(bus_day_month, date.month) <= month_window)
             )
-            if len(pool) < min_pool:
-                pool = np.flatnonzero(base_mask)
-                fallbacks += 1
         drawn[i] = rng.choice(pool, size=number_of_draws, replace=True)
 
     # Auf Fahrten erweitern: eine Zeile je Fahrt jedes gezogenen Busstags
@@ -237,6 +250,9 @@ def bootstrap_daily_energy(
     date_index = draw_id // number_of_draws
     # Tagesmitteltemperatur des Referenzdatums als Temperaturmerkmal jeder gezogenen Fahrt
     mission_features["temperature_ambient_mean"] = weather_c[date_index] + 273.15
+    # Kalendermerkmale des Referenzdatums (Wochentag 0 = Mo, wie in datasets.py)
+    mission_features["month"] = dates.month.to_numpy()[date_index]
+    mission_features["weekday"] = dates.day_of_week.to_numpy()[date_index]
 
     # in Blöcken vorhersagen und je Fahrt eine Energieprobe ziehen
     samples = np.empty(len(mission_features))
@@ -248,4 +264,4 @@ def bootstrap_daily_energy(
     daily_samples = np.bincount(draw_id, weights=samples, minlength=len(flat_days)).reshape(
         len(dates), number_of_draws
     )
-    return BootstrapResult(daily_samples, drawn, fallbacks)
+    return BootstrapResult(daily_samples, drawn)

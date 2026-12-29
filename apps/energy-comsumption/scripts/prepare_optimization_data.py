@@ -1,21 +1,27 @@
 # Bereitet die täglichen Bedarfsprofile für apps/power-optimization auf (danach main.py dort).
 #
-# Pipeline: NGBoost-Modell (Gamma) je Fahrt, trainiert auf allen Fahrten (Merkmale
-# TRAINING_COLUMNS wie in train_ngboost_model.py) -> je Tag eines Referenzjahres Bootstrap
+# Pipeline: NGBoost-Modell aus Kapitel 4 (LogNormal, CRPS; Parameter in
+# optimization_data.SELECTED_NGBOOST_PARAMETERS) je Fahrt, trainiert auf allen Fahrten (Merkmale
+# TRAINING_COLUMNS aus datasets.py) -> je Tag eines Referenzjahres Bootstrap
 # historischer Busstage (gleicher Wochentag, ähnliche Jahreszeit) -> jede gezogene Fahrt mit
-# der Zürcher Tagesmitteltemperatur des Referenzdatums vorhersagen -> je Fahrt einen
+# Temperatur, Monat und Wochentag des Referenzdatums vorhersagen -> je Fahrt einen
 # Energiewert ziehen -> je Busstag summieren -> Verteilung der Tagesenergie.
+# Busstage mit mehr als 24 h Fahrzeit (einer von 1129) werden nicht gezogen.
 #
 # Je Datum werden N_SAMPLES + N_EVAL_SAMPLES Busstage in einem reproduzierbaren Bootstrap
 # (Seed 42) gezogen. Die ersten N_SAMPLES bilden das DESIGNSET (Quantile q50/q90/q95/q100,
 # Spalten energy_q*_kwh), die übrigen N_EVAL_SAMPLES das unabhängige EVALUATIONSSET.
 #
-# q100: Das 100-%-Quantil einer Gamma-Verteilung ist unendlich; daher wird das empirische
+# q100: Das 100-%-Quantil einer Lognormalverteilung ist unendlich; daher wird das empirische
 # Maximum der N_SAMPLES Designsamples verwendet. Es ist keine physikalische Grenze und
 # wächst mit N_SAMPLES (Extremwerteffekt).
 #
+# energy_mean_kwh: Mittelwert der N_SAMPLES Designsamples (Durchschnittsprognose als
+# Vergleichsvariante in apps/power-optimization/analysis_optimization.py, Teil 6).
+#
 # Schreibt nach <repo-root>/dataset/:
-#   daily_demand_<year>.csv               date, weekday, month, temperature_c, energy_q*_kwh
+#   daily_demand_<year>.csv               date, weekday, month, temperature_c, energy_q*_kwh,
+#                                         energy_mean_kwh
 #   daily_demand_eval_samples_<year>.npy  Form (Tage, N_EVAL_SAMPLES), float32
 # Das Wetter (weather_zurich_daily.csv) wird bei Bedarf heruntergeladen.
 
@@ -25,6 +31,7 @@ import pandas as pd
 from energy_consumption.datasets import TARGET_COLUMN_NAME, TRAINING_COLUMNS
 from energy_consumption.optimization_data import (
     DATASET_DIR,
+    MAX_OPERATING_HOURS,
     add_bus_days,
     bootstrap_daily_energy,
     load_model_data_with_dates,
@@ -34,7 +41,6 @@ from energy_consumption.optimization_data import (
 
 REFERENCE_YEARS = [1996, 2010, 2022]  # kältestes Jahr, meiste Eistage, wärmstes Jahr
 SEASON_WINDOW_MONTHS = 1  # Kandidaten-Busstage: Monat innerhalb +/- dieses Werts (zirkulär)
-MIN_POOL = 10  # min. Kandidaten-Busstage, sonst nur gleicher Wochentag
 N_SAMPLES = 500  # Designset: Bootstrap-Ziehungen (Busstage) je Referenzdatum
 N_EVAL_SAMPLES = 500  # unabhängiges Evaluationsset je Referenzdatum
 DESIGN_QUANTILES = {"q50": 0.5, "q90": 0.9, "q95": 0.95}  # q100 = empirisches Maximum
@@ -67,9 +73,8 @@ for year in REFERENCE_YEARS:
         N_SAMPLES + N_EVAL_SAMPLES,
         condition_on_weekday=True,
         month_window=SEASON_WINDOW_MONTHS,
-        min_pool=MIN_POOL,
+        bus_day_in_pool=bus_days_df["operating_hours"].to_numpy() <= MAX_OPERATING_HOURS,
     )
-    print(f"{year}: Daten mit Fallback auf Wochentag-Pool: {bootstrap.fallback_dates} von {len(dates)}")
     design_samples = bootstrap.daily_samples[:, :N_SAMPLES]
     eval_samples = bootstrap.daily_samples[:, N_SAMPLES:].astype(np.float32)
 
@@ -84,6 +89,7 @@ for year in REFERENCE_YEARS:
     for name, level in DESIGN_QUANTILES.items():
         demand_df[f"energy_{name}_kwh"] = np.quantile(design_samples, level, axis=1)
     demand_df["energy_q100_kwh"] = design_samples.max(axis=1)  # empirisches Maximum
+    demand_df["energy_mean_kwh"] = design_samples.mean(axis=1)  # Durchschnittsprognose
 
     demand_df.to_csv(DATASET_DIR / f"daily_demand_{year}.csv", index=False)
     np.save(DATASET_DIR / f"daily_demand_eval_samples_{year}.npy", eval_samples)

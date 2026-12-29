@@ -4,60 +4,86 @@
 # Die Entscheidung, welche Parameter im Kern bleiben, steht in
 # apps/energy-comsumption/scripts/analysis_weather_and_influence.py.
 #
+# Stand 22.12.2026: Modell aus Kapitel 4 (NGBoost LogNormal/CRPS, Merkmale ohne Passagierzahl
+# und Oberleitungsverfügbarkeit, inkl. Monat und Wochentag; Parameter nach erneutem
+# Modellvergleich unverändert), Wetter Open-Meteo Modell ERA5, Bootstrap ohne Ausweichregel und
+# ohne den Busstag mit mehr als 24 h Fahrzeit (Bus 183, 26.05.2022, 886 kWh). Dieser eine von
+# 1129 Busstagen ändert die Leistung um höchstens 5 %, hätte aber die meisten Defizite verursacht
+# (777 kWh, 1 x 1 h: 29 statt 9 % der Jahre mit Defizit).
+#
 # 1. Template-Iteration gegen Bisektion: Die Iteration überschießt, weil eine höhere Leistung
 #    auch alle vorangehenden Tage mitlädt und sie nie sinkt. Beispiel Bedarf 10, 100, 10, 10, 10
 #    bei 1 h: Bisektion 55 kW (mean / h = 28 kW wäre zu wenig), Iteration 82 kW. Auf den
-#    q95-Profilen 780 kWh: 87.6 / 89.6 / 87.2 kW (Bisektion, 1996 / 2010 / 2022) gegen
-#    88.2 / 90.9 / 87.8 kW (+0.7 / +1.4 / +0.7 %); bei 1000 kWh bis +9.6 % (1996: +8.1 %,
-#    2010: +9.6 %, 2022: +1.3 %). Für die Auslegung gilt die Bisektion (garantiert minimal).
+#    q95-Profilen 780 kWh: 80.2 / 79.5 / 80.3 kW (Bisektion, 1996 / 2010 / 2022) gegen
+#    81.8 / 82.1 / 81.9 kW (+2.1 / +3.3 / +2.0 %); bei 1000 kWh +1.9 / +0.6 / +4.4 %.
+#    Für die Auslegung gilt die Bisektion (garantiert minimal).
 #
 # 2. Kapazitätsfaktor (Kapazität x2 / x3, ein Segment je Tag; früheres Modell der
-#    Zwischenladung): Auslegungsleistung 80.5-82.8 kW für JEDE zulässige Kapazität (x3: 350 kWh
-#    82.7, 500 kWh 81.9, 600 kWh 81.4, 780 kWh 80.5; x2: 82.8 / 82.4 / 81.8 ab 500 kWh), mit
-#    0.15-0.28 Defizittagen je Jahr. Der Faktor lässt den Speicher über mehrere Tage puffern und
+#    Zwischenladung), Kapazitäten 534/588/712/777 kWh: Auslegungsleistung 74.3-77.7 kW für JEDE
+#    Kapazität (x2: 77.7 / 77.4 / 76.7 / 76.4; x3: 76.2 / 75.8 / 74.8 / 74.3), mit 0.12-0.18
+#    Defizittagen je Jahr. Der Faktor lässt den Speicher über mehrere Tage puffern und
 #    bildet keine Zwischenladung ab; zu optimistisch, weil die Kapazität nicht die Leistung
-#    bestimmt. Das Depotmodell mit realer Kapazität liefert bei 780 kWh 64.3 kW (n=1, 1 h) und
-#    45.1 kW (n=2, 1 h); bei 500 / 600 kWh ist n=1, 1 h unzulässig, n=2, 1 h ergibt 50.8 / 45.7 kW.
-#    Generisches Segmentmodell (aus dem Code entfernt; Zahlen aus dem Lauf vor der Bereinigung
-#    mit demselben Datenstand): Nachtleistung P wurde auf 6 h + 1 h + 1 h aufgeteilt (Ladeanteile
+#    bestimmt. Das Depotmodell mit realer Kapazität liefert bei 777 kWh 59.5 kW (n=1, 1 h) und
+#    40.2 kW (n=2, 1 h); bei 712 kWh 59.8 / 40.4 kW, bei 588 kWh 63.3 / 40.9 kW, bei 534 kWh
+#    ist n=1, 1 h unzulässig, n=2, 1 h ergibt 41.2 kW. Ohne Zwischenladung sind
+#    777 kWh (79.6 kW) und 712 kWh (83.7 kW) zulässig; bei 712 kWh haben aber 57 % der Jahre ein
+#    Defizit, 2022 wäre es unzulässig. Alle Werte für das Auslegungsjahr 2010.
+#    Generisches Segmentmodell (aus dem Code entfernt; Zahlen aus dem Lauf vor der Bereinigung,
+#    altes Gamma-Modell): Nachtleistung P wurde auf 6 h + 1 h + 1 h aufgeteilt (Ladeanteile
 #    0.75 / 0.125 / 0.125). 2 Segmente: 350 kWh unzulässig, 500 kWh 272.0 kW, 600 kWh 172.0 kW,
 #    780 kWh 84.3 kW; 3 Segmente: 350 kWh 211.0 kW, 500 kWh 136.0 kW, 600 kWh 89.6 kW, 780 kWh
-#    83.0 kW; Defizittage 1.3-1.4 je Jahr (780 kWh: 0.5 bzw. 0.3). Es braucht viel zu große
-#    Nachtleistungen, weil jede Zwischenladung dieselbe Leistung P statt fester 150 kW hat; das
-#    Depotmodell löst es ab.
+#    83.0 kW. Es braucht viel zu große Nachtleistungen, weil jede Zwischenladung dieselbe
+#    Leistung P statt fester 150 kW hat; das Depotmodell löst es ab.
 #
 # 3. Subtraktion der Zwischenenergie E = n * 150 kW * t vom Tagesbedarf (dann Ein-Segment-
-#    Modell), q95-Profil 2010: 13 von 24 Fällen beidseitig zulässig (Zulässigkeit stimmt in allen
-#    24 überein), davon 9 identisch (0.0 %); 4 weichen um -30.7 bis -35.7 % ab (n=2, t=2 h,
-#    E=600 kWh > Tagesbedarf an 231 Tagen). Gleichwertig, solange E <= Tagesbedarf; sonst kappt
-#    die Subtraktion den Bedarf bei 0 und verschenkt den Überschuss, während im Depotmodell das
-#    erste Segment aus Nachtladung und Übertrag gedeckt werden muss. Das Depotmodell bleibt.
+#    Modell), q95-Profil 2010 (Tagesbedarf 387-701 kWh, Mittel 527), Kapazitäten 534/588/712/
+#    777 kWh: 20 von 24 Fällen beidseitig zulässig (Zulässigkeit stimmt in allen 24 überein),
+#    davon 16 identisch (0.0 %); 4 weichen um -75.4 bis -79.7 % ab (n=2, t=2 h, E=600 kWh > Tagesbedarf an 292
+#    Tagen). Gleichwertig, solange E <= Tagesbedarf; sonst kappt die Subtraktion den Bedarf
+#    bei 0 und verschenkt den Überschuss. Das Depotmodell bleibt.
 #
 # 4. Referenzjahre (kW):        S780    D780_n1_1h  D500_n2_1h   (S500 in allen Jahren unzulässig)
-#       1996                    87.55      64.13       48.80
-#       2010                    89.57      64.30       50.82
-#       2022                    87.22      63.40       48.47
-#    2010 ist in jeder zulässigen Konfiguration maßgebend; 1996 und 2022 liegen 0.3-4.6 % darunter
-#    (D780_n1: < 1.4 %, S780 / D500_n2: 2.3-4.6 %). Alle drei Jahre bleiben als Liste im Kern.
+#       1996                    80.16      58.97       41.41
+#       2010                    79.46      59.52       41.58
+#       2022                    80.32      58.87       41.57
+#    Auslegungsjahr ist 2010, gewählt wegen der meisten Eistage (30, 1991-2025). Kein Jahr ist
+#    durchgehend maßgebend: Die Jahre unterscheiden sich um höchstens 1.1 % (main.py, bis eine
+#    Zwischenladung: 2010 höchstens 0.9 kW bzw. 1.4 % unter dem Höchstwert), etwa so viel wie das
+#    Zufallsrauschen des Bootstraps (Std über Seeds bei S780: 0.5 kW).
 #
 # 5. Einfluss der Bootstrap-Parameter (Seed 42, Änderung gegenüber "current" = Wochentag + Monat
-#    +-1, Jahr 2010): weekday_only S780 -4.5 %, D780_n1 -0.1 %, D500_n2 -6.1 %; month_only -4.0 /
-#    +1.2 / -5.0 %; unconditioned -5.0 / +0.2 / -6.4 %; constant_temperature -15.2 / -13.8 /
-#    -24.8 %. Über alle Jahre bis -8.7 % (D500_n2, 1996); 2022 ist S780 / D500_n2 bei "current"
-#    unzulässig (Maximum der Tages-q95 800 kWh > 780 kWh), die Varianten sind zulässig.
-#    Seed-Replikate (Jahr 2010, 5 Seeds, Mittel +- Std): S780 current 88.9 +- 0.5 (1 von 5 Läufen
-#    unzulässig), weekday_only 85.1 +- 0.8, month_only 84.6 +- 0.3, unconditioned 83.7 +- 0.2,
-#    constant_temperature 74.5 +- 0.2; D780_n1: 64.5 / 64.6 / 65.0 / 64.5 / 55.4; D500_n2:
-#    50.2 / 46.6 / 47.0 / 46.1 / 36.9. Entscheidung |Differenz| > 2 * gepoolte Std: Wochentag-
-#    und Monatsbedingung sind bei S780 und D500_n2 echte Effekte (4-8 %, 5-14 Std), bei D780_n1
-#    nur 0.1-0.9 %. Die Temperatur ist mit -14 bis -26 % (38-84 Std) der stärkste Effekt.
-#    => Temperatur, Wochentag und Monat bleiben im Bootstrap; "current" ist die konservativste
-#    Variante (höchste Leistung, v. a. wegen des Maximums der Tages-q95: 761 gegen 701-754 kWh).
+#    +-1, Jahr 2010): weekday_only S780 -0.4 %, D780_n1 +0.7 %, D500_n2 +0.5 %; month_only +0.9 /
+#    +2.6 / +2.9 %; unconditioned -1.0 / +0.1 / -0.7 %; constant_temperature -12.8 / -15.1 /
+#    -23.1 %. Über alle Jahre: Wochentag/Monat höchstens 4.5 % (month_only, D500_n2, 2022),
+#    constant_temperature bis -36.2 % (D500_n2, 2022).
+#    Seed-Replikate (Jahr 2010, 5 Seeds, Mittel +- Std): S780 current 79.6 +- 0.5,
+#    weekday_only 79.0 +- 0.3, month_only 80.0 +- 0.2, unconditioned 79.1 +- 0.2,
+#    constant_temperature 69.4 +- 0.1; D780_n1: 59.1 / 59.3 / 60.6 / 59.6 / 50.3; D500_n2:
+#    41.3 / 41.3 / 42.4 / 41.4 / 31.8 (keine unzulässigen Läufe außer S500). Entscheidung
+#    |Differenz| > 2 * gepoolte Std: weekday_only ohne echten Effekt; month_only bei D780_n1
+#    (+2.6 %) und D500_n2 (+2.7 %) sowie unconditioned bei D780_n1 (+0.9 %) echt, aber klein. Die
+#    Temperatur ist mit -12.8 bis -22.9 % (27-53 Std) der stärkste Effekt.
+#    => Mit dem Modell aus Kapitel 4 (Monat und Wochentag sind Modellmerkmale) spielt die
+#    Wochentag-/Monatsbedingung des Bootstraps für die Auslegung kaum noch eine Rolle.
 #
 # 6. Rest (im Code geprüft): charging_profile wirkte nur über die Summe (Ladestunden), die Form
-#    war egal; extra_capacity_kwh war überall 0; der MIN_POOL-Fallback betrifft 4 / 5 / 5 von 365
-#    Tagen. Folge: charging_profile ist durch night_hours ersetzt, extra_capacity_kwh entfällt,
-#    der MIN_POOL-Fallback bleibt im Bootstrap.
+#    war egal; extra_capacity_kwh war überall 0. Folge: charging_profile ist durch night_hours
+#    ersetzt, extra_capacity_kwh entfällt. Die MIN_POOL-Ausweichregel (betraf 4-5 Daten je
+#    Jahr, Sonntage im Januar) ist seit 21.12.2026 entfernt.
+
+# 7. Vergleich der Ladeplanungen (Skriptteil 6; 2010, 8 h Nacht, 1000 synthetische Jahre). Einfach =
+#    höchster gemessener Busstag 745.8 kWh (Bus 183, 31.12.2019) an einem Tag gedeckt; ein Busstag
+#    mit mehr als 24 h Fahrzeit (26.05.2022, 886 kWh) ist ausgeschlossen. kW / Jahre mit Defizit /
+#    Defizittage je Jahr, 777 kWh:
+#                          einfach             Durchschnitt          q95
+#      ohne Zwischenl.     93.2 / 11 % / 0.12  47.8 / 100 % / 21.4   79.6 / 18 % / 0.20
+#      1 x 0.5 h           83.8 /  0 % / 0.00  38.2 / 100 % / 18.3   69.2 /  9 % / 0.09
+#      1 x 1 h             74.5 /  0 % / 0.00  28.6 / 100 % / 16.2   59.5 /  9 % / 0.09
+#      1 x 2 h             55.7 /  0 % / 0.00  14.1 /  93 % /  6.5   40.2 / 12 % / 0.12
+#    => q95 braucht 15-28 % weniger Leistung als die einfache Planung, dafür haben 9-18 % der
+#    Jahre ein (kleines) Defizit; die einfache Planung ist mit Zwischenladung praktisch
+#    defizitfrei. Die Auslegung auf den Durchschnitt versagt in fast jedem Jahr.
+#    588 kWh mit 1 x 1 h ist mit q95 (63.3 kW) machbar, mit der einfachen Planung nicht.
 
 # Aufruf: uv run --no-active --all-packages python analysis_optimization.py
 # (Laufzeit unter 1 Minute). Voraussetzung: prepare_optimization_data.py und
@@ -65,7 +91,8 @@
 # Skript schreibt die Dateien für Teil 5.
 #
 # Teile: 1 Template-Iteration gegen Bisektion, 2 Kapazitätsfaktor (verworfenes Modell),
-# 3 Subtraktion der Zwischenenergie, 4 Referenzjahre, 5 Einfluss der Bootstrap-Parameter.
+# 3 Subtraktion der Zwischenenergie, 4 Referenzjahre, 5 Einfluss der Bootstrap-Parameter,
+# 6 Vergleich mit einfacher Ladeplanung und Durchschnittsprognose.
 
 # %%
 import pathlib
@@ -78,7 +105,8 @@ from general import DepotParams, evaluate_design, optimize_night_power, simulate
 DATASET_DIR = pathlib.Path(__file__).resolve().parents[2] / "dataset"
 
 REFERENCE_YEARS = [1996, 2010, 2022]
-CAPACITIES_KWH = [350.0, 500.0, 600.0, 780.0]
+DESIGN_YEAR = 2010  # wie main.py: Auslegung und Auswertung, übrige Jahre nur zum Vergleich
+CAPACITIES_KWH = [534.0, 588.0, 712.0, 777.0]  # wie main.py (installierte Kapazität realer Gelenkbusse)
 NIGHT_HOURS = 8
 INTERMEDIATE_POWER_KW = 150.0
 DEFICIT_TOLERANCE_KWH = 1e-9
@@ -104,26 +132,16 @@ def design_power(demand_kwh, params: DepotParams) -> float:
     return float(optimize_night_power(demand_kwh, params).power_kw)
 
 
-def design_power_over_years(params: DepotParams) -> tuple[float, float]:
-    """Auslegungsleistung (Maximum über die Referenzjahre, q95) und mittlere Defizittage.
+def design_and_evaluate(params: DepotParams) -> tuple[float, float]:
+    """Auslegungsleistung (q95, Auslegungsjahr) und mittlere Defizittage je Jahr.
 
-    Rückgabe: (Leistung, Defizittage je Jahr im schlechtesten Jahr); beide nan, wenn
-    ein Jahr unzulässig ist.
+    Beide Werte sind nan, wenn die Kombination unzulässig ist.
     """
-    powers = [
-        design_power(load_q95(DATASET_DIR / f"daily_demand_{year}.csv"), params)
-        for year in REFERENCE_YEARS
-    ]
-    if np.isnan(powers).any():
+    power_kw = design_power(load_q95(DATASET_DIR / f"daily_demand_{DESIGN_YEAR}.csv"), params)
+    if np.isnan(power_kw):
         return float("nan"), float("nan")
-    power_kw = max(powers)
-    deficit_days = [
-        evaluate_design(
-            power_kw, params, np.load(DATASET_DIR / f"daily_demand_eval_samples_{year}.npy")
-        )["mean_deficit_days"]
-        for year in REFERENCE_YEARS
-    ]
-    return power_kw, max(deficit_days)
+    eval_samples = np.load(DATASET_DIR / f"daily_demand_eval_samples_{DESIGN_YEAR}.npy")
+    return power_kw, evaluate_design(power_kw, params, eval_samples)["mean_deficit_days"]
 
 
 def relative_difference_percent(value: float, reference: float) -> float:
@@ -187,7 +205,7 @@ print(pd.DataFrame(rows).round(2).to_string(index=False))
 # Der Faktor erlaubt, über mehrere Tage bis zur vergrößerten Kapazität zu puffern; das ist
 # zu optimistisch. Zum Vergleich das Depotmodell mit realer Kapazität.
 print(f"\n=== 2: Kapazitätsfaktor gegen Depotmodell ({NIGHT_HOURS} h, q95) ===")
-print("Auslegungsleistung [kW] / mittlere Defizittage je Jahr (schlechtestes Jahr)")
+print(f"Auslegungsleistung [kW] / mittlere Defizittage je Jahr (Jahr {DESIGN_YEAR})")
 rows = []
 for capacity in CAPACITIES_KWH:
     row = {"C": capacity}
@@ -199,7 +217,7 @@ for capacity in CAPACITIES_KWH:
         "depot n=2, 1h": DepotParams(capacity, NIGHT_HOURS, 2, 1.0, INTERMEDIATE_POWER_KW),
     }
     for name, params in variants.items():
-        power_kw, deficit_days = design_power_over_years(params)
+        power_kw, deficit_days = design_and_evaluate(params)
         row[name] = "nicht machbar" if np.isnan(power_kw) else f"{power_kw:.1f} / {deficit_days:.2f}"
     rows.append(row)
 print(pd.DataFrame(rows).to_string(index=False))
@@ -343,3 +361,65 @@ for variant in VARIANTS[1:]:
             }
         )
 print(pd.DataFrame(decision_rows).round(2).to_string(index=False))
+
+# %% 6: Vergleich der Ladeplanungen (Auslegungsjahr, gleiche Monte-Carlo-Bewertung)
+# einfach:      höchster gemessener Busstag E_max muss mit leerem Speicher zu Tagesbeginn an einem
+#               Tag gedeckt werden; ohne Zwischenladung ist das P = E_max / h_N. Kein Übertrag aus
+#               Vortagen.
+# Durchschnitt: Bisektion wie main.py, Bedarf = Mittelwert der Designsamples je Tag.
+# q95:          Bisektion wie main.py, Bedarf = 95-%-Quantil je Tag (probabilistische Auslegung).
+MAX_OPERATING_HOURS = 24  # längere "Busstage" sind Artefakte der Zuordnung über das Startdatum
+
+
+def highest_measured_bus_day() -> pd.Series:
+    """Busstag mit dem höchsten gemessenen Verbrauch (nur Busstage mit höchstens 24 h Fahrzeit)."""
+    missions = pd.read_csv(DATASET_DIR / "metaData.csv")
+    start = pd.to_datetime(missions["startTime_iso"], utc=True)
+    end = pd.to_datetime(missions["endTime_iso"], utc=True)
+    bus_days = (
+        pd.DataFrame(
+            {
+                "busNumber": missions["busNumber"],
+                "date": start.dt.date,
+                "energy_kwh": missions["energyConsumption"] / 3_600_000,
+                "operating_hours": (end - start).dt.total_seconds() / 3600,
+            }
+        )
+        .groupby(["busNumber", "date"], as_index=False)
+        .sum()
+    )
+    excluded = bus_days["operating_hours"] > MAX_OPERATING_HOURS
+    print(f"Busstage mit mehr als {MAX_OPERATING_HOURS} h Fahrzeit: {excluded.sum()} von {len(bus_days)}")
+    bus_days = bus_days[~excluded]
+    return bus_days.loc[bus_days["energy_kwh"].idxmax()]
+
+
+print(f"\n=== 6: Vergleich der Ladeplanungen ({DESIGN_YEAR}, {NIGHT_HOURS} h Nacht) ===")
+peak_day = highest_measured_bus_day()
+print(
+    f"E_max = {peak_day['energy_kwh']:.1f} kWh (Bus {peak_day['busNumber']}, {peak_day['date']}, "
+    f"{peak_day['operating_hours']:.1f} h)"
+)
+profile_df = pd.read_csv(DATASET_DIR / f"daily_demand_{DESIGN_YEAR}.csv")
+eval_samples = np.load(DATASET_DIR / f"daily_demand_eval_samples_{DESIGN_YEAR}.npy")
+planning_demands = {
+    "einfach": np.array([peak_day["energy_kwh"]]),
+    "Durchschnitt": profile_df["energy_mean_kwh"].to_numpy(),
+    "q95": profile_df["energy_q95_kwh"].to_numpy(),
+}
+rows = []
+for capacity in CAPACITIES_KWH:
+    for count, hours in ((0, 0.0), (1, 0.5), (1, 1.0), (1, 2.0)):
+        params = DepotParams(capacity, NIGHT_HOURS, count, hours, INTERMEDIATE_POWER_KW)
+        simple_kw = design_power(planning_demands["einfach"], params)
+        for name, demand in planning_demands.items():
+            power_kw = design_power(demand, params)
+            row = {"C": capacity, "n": count, "t_h": hours, "Planung": name, "P_kw": power_kw}
+            if not np.isnan(power_kw):
+                evaluation = evaluate_design(power_kw, params, eval_samples)
+                row["zu einfach_%"] = relative_difference_percent(power_kw, simple_kw)
+                row["Jahre mit Defizit_%"] = 100 * evaluation["share_years_with_deficit"]
+                row["Defizittage/a"] = evaluation["mean_deficit_days"]
+                row["ungedeckt_kWh/a"] = evaluation["mean_unserved_kwh"]
+            rows.append(row)
+print(pd.DataFrame(rows).round(2).to_string(index=False, na_rep="-"))

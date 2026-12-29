@@ -1,4 +1,4 @@
-# ERGEBNIS (Messwerte aus einem Lauf dieses Skripts, ca. 6 Minuten; die Leistungsanalyse
+# ERGEBNIS (Messwerte aus einem Lauf dieses Skripts, ca. 1-6 Minuten; die Leistungsanalyse
 # apps/power-optimization/analysis_optimization.py braucht < 1 Minute und liest die hier
 # geschriebenen Dateien). Schwelle "irrelevant": Auslegungsleistung ändert sich in ALLEN
 # Konfigurationen um < 2 % und der historische Effekt ist klein.
@@ -24,111 +24,105 @@
 #     Die Mittelwerte (nicht die Streuung) unterscheiden sich; die Tagesstreuung (std
 #     ca. 125 kWh) ist größer als jeder Gruppenunterschied.
 #
+# Stand 22.12.2026: Modell aus Kapitel 4 (NGBoost LogNormal/CRPS, Parameter in
+# optimization_data.SELECTED_NGBOOST_PARAMETERS, Merkmale ohne Passagierzahl und
+# Oberleitungsverfügbarkeit, inkl. Monat und Wochentag; Parameter nach erneutem Modellvergleich
+# unverändert), Wetter Open-Meteo Modell ERA5, Bootstrap ohne Ausweichregel. Teil A hängt nicht
+# vom Modell ab.
+#
+# Seit 22.12.2026 wird der Busstag mit mehr als 24 h Fahrzeit (Bus 183, 26.05.2022, 886 kWh) in
+# allen Varianten nicht gezogen; Teil A beschreibt weiterhin alle 1129 Busstage.
+#
 # B. Bootstrap-Varianten (N=500 Designziehungen, Seed 42), Referenzjahr 2010, Änderung der
 #    Auslegungsleistung gegenüber "current" (Wochentag + Monat +-1):
 #                         S780    S500   D780_n1_1h  D500_n2_1h
-#     weekday_only        -4.5 %   n/a    -0.1 %      -6.1 %
-#     month_only          -4.0 %   n/a    +1.2 %      -5.0 %
-#     unconditioned       -5.0 %   n/a    +0.2 %      -6.4 %
-#     constant_temp.     -15.2 %   n/a   -13.8 %     -24.8 %
-#   Über alle drei Jahre bis -8.7 % (weekday_only, D500_n2, 1996), 2022: S780 und D500_n2
-#   bei "current" unzulässig (q95-Maximum eines Tages 800 kWh > 780 kWh), die Varianten
-#   sind zulässig. S500 ist in allen Varianten/Jahren unzulässig (Tagesbedarf > 500 kWh).
-#   Mittlere Jahresenergie: weekday_only +1.4 %, month_only -3.4 %, unconditioned -2.0 %,
-#   constant_temperature +2.3 % (2010); Mittel der Tages-q95 nur +0.5 ... +3.2 %; das Maximum
-#   der Tages-q95 ändert sich bis -13 % (Ausreißer-/Poolgrößeneffekt: der Monatsfilter
-#   verkleinert den Pool, die Maxima der Tages-q95 sind dann extremer).
-#   => Wochentag/Monat-Bedingung ändert die Auslegung bei Speicher 780 kWh bzw. 2 Zwischen-
-#   ladungen um 4-9 % (> 2 %), bei D780_n1 um < 1.2 %: NICHT "irrelevant" nach Schwelle.
-#   Die Richtung ist konservativ-teuer (current ist die höhere Leistung), ein Teil davon
-#   ist Pool-Rauschen (kleine Pools, Fallback). Die Temperatur ist der stärkste Effekt
-#   (-14 bis -26 %): NICHT irrelevant, behalten.
+#     weekday_only        -0.4 %   n/a    +0.7 %      +0.5 %
+#     month_only          +0.9 %   n/a    +2.6 %      +2.9 %
+#     unconditioned       -1.0 %   n/a    +0.1 %      -0.7 %
+#     constant_temp.     -12.8 %   n/a   -15.1 %     -23.1 %
+#   Über alle drei Jahre: weekday_only/month_only/unconditioned höchstens 4.5 % (month_only,
+#   D500_n2, 2022); constant_temperature bis -36.2 % (D500_n2, 2022). S500 ist in allen
+#   Varianten/Jahren unzulässig, alle anderen Konfigurationen sind in allen Varianten zulässig.
+#   Mittlere Jahresenergie (2010): weekday_only +1.6 %, month_only -3.1 %, unconditioned
+#   -1.7 %, constant_temperature +1.4 %; Mittel der Tages-q95 +0.9 ... +2.0 %; Maximum der
+#   Tages-q95 -2.9 ... -11.7 % (current hat die extremsten Tagesmaxima).
 #
-# B2. Seed-Replikate (Jahr 2010, Seeds 1..5, N=500; Lauf 345 s gesamt). Mittel +- Std über Seeds:
+# B2. Seed-Replikate (Jahr 2010, Seeds 1..5, N=500). Mittel +- Std über Seeds:
 #                       S780          D780_n1_1h    D500_n2_1h    max q95        mittl. q95
-#     current           88.87+-0.51*  64.45+-0.15    50.19+-0.36   760.9+-15.2    561.4+-0.5
-#     weekday_only      85.13+-0.82   64.63+-0.34    46.60+-0.35   753.7+- 7.1    570.5+-0.6
-#     month_only        84.61+-0.34   65.00+-0.26    46.95+-0.33   707.4+- 6.1    564.7+-0.7
-#     unconditioned     83.74+-0.20   64.52+-0.20    46.13+-0.21   701.4+- 6.4    570.6+-0.7
-#     constant_temp.    74.53+-0.17   55.43+-0.04    36.89+-0.04   699.1+- 8.4    580.1+-0.2
-#   (* current S780: 1 von 5 Läufen unzulässig, Mittel/Std über 4 zulässige; S500 in allen
-#   25 Läufen unzulässig; sonst keine unzulässigen Läufe.) Das Seed-Rauschen der Leistung
-#   beträgt 0.04-0.8 kW (0.1-1.0 %), das Rauschen von max q95 7-15 kWh (1-2 %). Die Differenz
-#   kommt bei Seed 42 (87.93) vs. CSV (89.57, N=1000 Ziehungen statt 500) aus Rauschen der
-#   Extremwerte (Maximum der Tages-q95 nahe Kapazität 780: Std 15 kWh), liegt aber innerhalb
-#   der Größenordnung der Std von "current" (Mittel 88.9 +- 0.5, ein Lauf unzulässig).
+#     current           79.59+-0.52   59.05+-0.19    41.28+-0.23   705.7+- 9.5    525.9+-0.5
+#     weekday_only      78.96+-0.28   59.27+-0.26    41.31+-0.27   687.2+- 1.6    536.4+-0.6
+#     month_only        79.99+-0.22   60.60+-0.21    42.40+-0.21   662.3+- 2.9    532.2+-0.5
+#     unconditioned     79.06+-0.22   59.58+-0.10    41.44+-0.19   656.8+- 4.1    537.3+-0.3
+#     constant_temp.    69.40+-0.14   50.28+-0.14    31.84+-0.14   629.8+- 7.2    530.8+-0.4
+#   (S500 in allen 25 Läufen unzulässig, sonst keine unzulässigen Läufe.)
 #   Entscheidung |Differenz zu current| > 2 * gepoolte Std (diff/std in Klammern):
-#     weekday_only:  S780 -4.2 % echt (-5.5), D500_n2 -7.2 % echt (-10.1), D780_n1 +0.3 % KEIN
-#                    echter Effekt (0.7)
-#     month_only:    S780 -4.8 % echt (-9.8), D500_n2 -6.4 % echt (-9.3), D780_n1 +0.9 % echt
-#                    aber < 2 % (2.6)
-#     unconditioned: S780 -5.8 % echt (-13.3), D500_n2 -8.1 % echt (-13.6), D780_n1 +0.1 % KEIN
-#                    echter Effekt (0.4)
-#     constant_temp.: -16 / -14 / -26.5 %, diff/std 38-84: eindeutig echt.
-#   => Die Effekte von Wochentag/Monat bei S780 und D500_n2 (4-8 %) sind 5-14 Std groß,
-#   also NICHT Seed-Rauschen. Nur D780_n1 (0.1-0.9 %) liegt unter der 2-%-Schwelle.
-#   Nebenbefund: Die Variante "current" ist die höchste (konservativste); die Unterschiede
-#   entstehen v. a. über das Maximum der Tages-q95 (current 761 vs. 701-754 kWh), nicht über
-#   das Mittel (current ist dort sogar die niedrigste: +0.6 bis +1.6 % für die Varianten).
+#     weekday_only:  S780 -0.8 % (-1.5), D780_n1 +0.4 % (0.9), D500_n2 +0.1 % (0.2): KEIN Effekt
+#     month_only:    S780 +0.5 % (1.0) kein Effekt; D780_n1 +2.6 % (7.9), D500_n2 +2.7 % (5.1) echt
+#     unconditioned: S780 -0.7 % (-1.3), D500_n2 +0.4 % (0.8) kein Effekt; D780_n1 +0.9 % (3.5) echt
+#     constant_temp.: -12.8 / -14.9 / -22.9 %, diff/std 27-53: eindeutig echt.
+#   => Mit dem Modell aus Kapitel 4 (Monat und Wochentag sind Modellmerkmale) ändert die
+#   Wochentag-/Monatsbedingung des Bootstraps die Auslegung kaum noch (|Effekt| <= 2.7 %, die
+#   Leistung ist ohne die Bedingung eher leicht HÖHER). Die Temperatur bleibt der stärkste Effekt.
 #
-# C. Referenzjahre (Auslegungsleistung kW, daily_demand_<jahr>.csv): 2010 ist in allen
-#   zulässigen Konfigurationen maßgebend (S780: 87.6/89.6/87.2 für 1996/2010/2022;
-#   D780_n1: 64.1/64.3/63.4; D500_n2: 48.8/50.8/48.5). 1996 und 2022 liegen 0.3-4.6 %
-#   darunter, im Mittel < 3 %: 1996 und 2022 ändern die Auslegung in D780_n1 um < 1.4 %,
-#   aber bei S780/D500_n2 um 2.3-4.6 %. Nur 2010 würde die Auslegung bis auf ~5 % treffen.
+# C. Referenzjahre (Auslegungsleistung kW, daily_demand_<jahr>.csv, q95, 8 h): Kein Jahr ist
+#   durchgehend maßgebend (S780: 80.2/79.5/80.3 für 1996/2010/2022; D780_n1: 59.0/59.5/58.9;
+#   D500_n2: 41.4/41.6/41.6). Unterschied höchstens 1.1 %, etwa so groß wie das Seed-Rauschen.
+#   Ausgelegt wird deshalb nur für 2010 (meiste Eistage).
 #
 # D. Depotmodell vs. "Zwischenenergie E=n*150*t abziehen" (q95-Profil 2010, 8 h Nacht):
-#   13 von 24 Fällen beidseitig zulässig; davon 9 identisch (Abweichung 0.0 %), 4 weichen ab
-#   (-31 bis -36 %: n=2, t=2, E=600 kWh > Tagesbedarf an 231 Tagen). Zulässigkeit stimmt in
-#   allen 24 Fällen überein (11 unzulässig in beiden, nach Kapazität: Segmentbedarf bzw.
-#   Bedarf-E > C). Abweichung entsteht, wenn E > Tagesbedarf: die Subtraktion kappt den Bedarf
-#   auf 0 und verschenkt den Überschuss; im Depotmodell muss das erste Segment aus der
-#   Nachtladung + Übertrag gedeckt werden, die Zwischenladung hilft erst ab Segment 1.
-#   Für E <= Tagesbedarf (praktisch alle realistischen Fälle) ist die Subtraktion
-#   gleichwertig; E > Segmentbedarf (231-365 Tage) allein verursacht keine Abweichung.
+#   20 von 24 Fällen beidseitig zulässig; davon 16 identisch (Abweichung 0.0 %), 4 weichen ab
+#   (-75 bis -80 %: n=2, t=2, E=600 kWh > Tagesbedarf an 292 Tagen). Zulässigkeit stimmt in
+#   allen 24 Fällen überein. Abweichung entsteht, wenn E > Tagesbedarf: die Subtraktion kappt
+#   den Bedarf auf 0 und verschenkt den Überschuss; im Depotmodell muss das erste Segment aus
+#   der Nachtladung + Übertrag gedeckt werden, die Zwischenladung hilft erst ab Segment 1.
+#   Für E <= Tagesbedarf ist die Subtraktion gleichwertig.
 #
-# W. Referenzjahre (Teil W1/W2, Zürich 1991-2025): 1996 ist das kälteste Jahr (Mittel
-#   8.8 Grad C), 2010 hat die meisten Eistage (Tagesmaximum < 0 Grad C: 30, vor 2005 mit 22;
-#   Jahresmittel 9.0 Grad C), 2022 ist das wärmste Jahr (11.2 Grad C). Der Bus-
-#   Messzeitraum 2019-2022 enthält nur 2022 als Referenzjahr; 1996 und 2010 liegen
-#   außerhalb und dienen als kalte Temperaturszenarien für die Zürcher Temperatur.
+# W. Referenzjahre (Teil W1/W2, Zürich 1991-2025, Open-Meteo Modell ERA5): 1996 ist das
+#   kälteste Jahr (Mittel 8.80 Grad C), 2010 hat die meisten Eistage (Tagesmaximum < 0 Grad C:
+#   30, vor 2005 mit 22; Jahresmittel 9.02 Grad C), 2022 ist das wärmste Jahr (11.65 Grad C,
+#   knapp vor 2023 mit 11.63). Der Bus-Messzeitraum 2019-2022 enthält nur 2022 als
+#   Referenzjahr; 1996 und 2010 liegen außerhalb und dienen als kalte Temperaturszenarien.
 #
 # ENTSCHEIDUNG (Parameter-Relevanz, aus Teil A-D und den Code-Prüfungen)
-#   BEHALTEN (Effekt über der Schwelle oder statistisch eindeutig):
-#   - Temperatur (Zürcher Tagesmittel): -14 bis -26 % Auslegungsleistung, wenn sie entfällt.
-#   - Wochentag und Monat +-1 als Bedingung des Bootstraps: 4-8 % auf S780/D500_n2, 5-14 Std
-#     groß (B2), kein Seed-Rauschen; historisch klein (eta² 0.04), aber signifikant.
-#   - MIN_POOL-Fallback (Pool < 10 Busstage -> nur Wochentag): betrifft nur 4/5/5 von 365 Tagen
-#     (1996/2010/2022), kostet eine Zeile Code und verhindert Ziehungen aus winzigen Pools.
-#   - Referenzjahre 1996/2010/2022 (nur eine Liste): 2010 ist maßgebend, die anderen liegen
-#     0.3-4.6 % darunter.
+#   BEHALTEN:
+#   - Temperatur (Zürcher Tagesmittel): -13 bis -36 % Auslegungsleistung, wenn sie entfällt.
+#   - Wochentag und Monat +-1 als Bedingung des Bootstraps: historisch klein, aber signifikant
+#     (Teil A). Mit dem Modell aus Kapitel 4 ändern sie die Auslegung nur noch um <= 2.7 %
+#     (Teil B2); die Bedingung bleibt, weil sie die Tagesstruktur (Fahrten je Busstag,
+#     Einsatzmuster) realistisch hält und kaum etwas kostet. (Entscheidung neu prüfen.)
+#   - Referenzjahre 1996/2010/2022: Auslegungsjahr ist 2010, die beiden anderen dienen nur dem
+#     Vergleich (Abweichung höchstens 1.1 %).
 #   - Quantile 50/90/95/100, Depotmodell (Nachtleistung per Bisektion plus feste Zwischen-
 #     ladungen) und evaluate_design.
 #   ENTFERNT (Kernel und Ergebnis, Zahlen aus analysis_optimization.py bzw. früherem Lauf):
+#   - MIN_POOL-Ausweichregel (Pool < 10 Busstage -> nur Wochentag): am 21.12.2026 entfernt;
+#     betraf nur die Sonntage im Januar (Pool 9 Busstage, 4-5 Daten je Jahr).
+#   - Gamma-NGBoost mit festen Parametern: durch das Modell aus Kapitel 4 ersetzt.
 #   - StorageParams.charging_profile: wirkte nur über die Summe der 24 Werte (Ladestunden h);
-#     die Form war ohne Einfluss (Leistung skaliert exakt mit 1/h). Ersetzt durch den
-#     einfachen Parameter night_hours.
+#     die Form war ohne Einfluss (Leistung skaliert exakt mit 1/h). Ersetzt durch night_hours.
 #   - extra_capacity_kwh: war überall 0 (nur CLI-Platzhalter und Tests); entfernt.
 #   - intermediate_charging_factor (Kapazität x2/x3, ein Segment je Tag): zu optimistisch.
-#     q95, 8 h: Auslegungsleistung 80.5-82.8 kW für jede Kapazität (x3: 350 kWh 82.7, 500 kWh
-#     81.9, 600 kWh 81.4, 780 kWh 80.5; x2 ab 500 kWh 82.8/82.4/81.8), weil der vergrößerte
-#     Speicher über Tage puffert und Zwischenladung gar nicht modelliert wird. Das Depotmodell
-#     mit realer Kapazität liefert 45-64 kW bei 780 kWh (n=1, 1 h: 64.3 kW; n=2, 2 h: 16.3 kW).
+#     q95, 8 h, Kapazitäten 534/588/712/777 kWh: Auslegungsleistung 74.3-77.7 kW für jede
+#     Kapazität (x2: 77.7/77.4/76.7/76.4; x3: 76.2/75.8/74.8/74.3), weil der
+#     vergrößerte Speicher über Tage puffert und Zwischenladung gar nicht modelliert wird. Das
+#     Depotmodell mit realer Kapazität liefert bei 777 kWh 59.5 kW (n=1, 1 h) und 40.2 kW
+#     (n=2, 1 h).
 #   - Generisches Segmentmodell (charging_shares 0.75/0.125/0.125, demand_shares 1/k): teilte
-#     dieselbe Nachtleistung P auf Nacht- und Zwischenladung auf und braucht deshalb viel zu
-#     große Leistungen (q95, 8 h): 2 Segmente 350 kWh unzulässig, 500: 272.0 kW, 600: 172.0,
-#     780: 84.3; 3 Segmente 350: 211.0, 500: 136.0, 600: 89.6, 780: 83.0 kW. Vom Depotmodell
-#     (feste 150-kW-Zwischenladung) fachlich abgelöst.
+#     dieselbe Nachtleistung P auf Nacht- und Zwischenladung auf und brauchte deshalb viel zu
+#     große Leistungen (Zahlen aus dem Lauf vor der Bereinigung, altes Gamma-Modell, q95, 8 h):
+#     2 Segmente 350 kWh unzulässig, 500: 272.0 kW, 600: 172.0, 780: 84.3; 3 Segmente 350:
+#     211.0, 500: 136.0, 600: 89.6, 780: 83.0 kW. Vom Depotmodell fachlich abgelöst.
 #   - optimize_charging_power_iterative (Template-Iteration): überschießt; Beispiel Bedarf
-#     10, 100, 10, 10, 10 bei h = 1: 82 statt 55 kW. Auf q95-Profilen 0.7-1.4 % über der
-#     Bisektion bei 780 kWh, bis 9.6 % bei 1000 kWh. Als kleine Vergleichsfunktion in
+#     10, 100, 10, 10, 10 bei h = 1: 82 statt 55 kW. Auf q95-Profilen 2.0-3.3 % über der
+#     Bisektion bei 780 kWh, 0.6-4.4 % bei 1000 kWh. Als kleine Vergleichsfunktion in
 #     analysis_optimization.py erhalten.
 #   - add_speed_feature / OPTIMIZATION_TRAINING_COLUMNS / train_ngboost_model_optimization.py
 #     (roadTime durch Geschwindigkeit ersetzt): schlechter, MAE 17.68 gegen 16.04 kWh,
-#     konforme 95-%-Abdeckung 0.924 gegen 0.963 (analysis_data_and_model.py, Teil D2).
+#     konforme 95-%-Abdeckung 0.924 gegen 0.963 (analysis_data_and_model.py, Teil D2, altes
+#     Gamma-Modell).
 #   - Subtraktion der Zwischenenergie vom Tagesbedarf anstelle des Depotmodells bleibt nur
-#     als Vergleich (analysis_optimization.py): identisch, solange E <= Tagesbedarf; -31 bis
-#     -36 % zu niedrig, wenn E > Tagesbedarf (2 x 2 h x 150 kW = 600 kWh).
+#     als Vergleich (analysis_optimization.py): identisch, solange E <= Tagesbedarf; -75 bis
+#     -80 % zu niedrig, wenn E > Tagesbedarf (2 x 2 h x 150 kW = 600 kWh).
 
 # %% Hinweise
 # Teil W: Vergleich der Zürcher Wetterjahre (Jahresmittel, Eistage) zur Wahl der
@@ -150,6 +144,7 @@ import pandas as pd
 from energy_consumption.datasets import TARGET_COLUMN_NAME, TRAINING_COLUMNS
 from energy_consumption.optimization_data import (
     DATASET_DIR,
+    MAX_OPERATING_HOURS,
     add_bus_days,
     bootstrap_daily_energy,
     load_model_data_with_dates,
@@ -163,7 +158,6 @@ N_SAMPLES = 500  # Designziehungen je Datum
 SEED = 42
 REPLICATE_SEEDS = [1, 2, 3, 4, 5]  # Teil B2: Seed-Replikate (Jahr 2010)
 REPLICATE_YEAR = 2010
-MIN_POOL = 10
 SEASON_WINDOW_MONTHS = 1
 QUANTILE = 0.95
 WEEKDAY_NAMES = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
@@ -438,7 +432,7 @@ def run_variant(variant_name: str, year: int, seed: int, output_prefix: str) -> 
         np.random.default_rng(seed),
         N_SAMPLES,
         temperature_override_c=constant_temperature,
-        min_pool=MIN_POOL,
+        bus_day_in_pool=all_bus_days_df["operating_hours"].to_numpy() <= MAX_OPERATING_HOURS,
         **settings,
     )
     q95 = np.quantile(bootstrap.daily_samples, QUANTILE, axis=1)
@@ -450,7 +444,6 @@ def run_variant(variant_name: str, year: int, seed: int, output_prefix: str) -> 
         "mean_energy_kwh": bootstrap.daily_samples.mean(),
         "mean_q95_kwh": q95.mean(),
         "max_q95_kwh": q95.max(),
-        "fallback_dates": bootstrap.fallback_dates,
     }
 
 
@@ -470,10 +463,6 @@ for column in ("mean_energy_kwh", "mean_q95_kwh", "max_q95_kwh"):
     ]
 print(f"\n=== B: Bootstrap-Varianten (N={N_SAMPLES} Designziehungen je Datum, Seed {SEED}) ===")
 print(summary_df.round(2).to_string())
-print(
-    "\nMIN_POOL-Fallback (Daten mit Pool < 10 Busstagen) je Jahr, Variante current:",
-    current_df["fallback_dates"].to_dict(),
-)
 
 # %% B2: Seed-Replikate (Seed-Rauschen vs. Variantenunterschied)
 # Je Variante und Seed ein eigener Bootstrap für REPLICATE_YEAR; die Auswertung der

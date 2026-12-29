@@ -9,26 +9,27 @@ Bedarfsquantil gilt:
 
 1. Je Referenzjahr wird mit ``optimize_night_power`` (Bisektion) die kleinste
    Nachtleistung bestimmt, die den Bedarf des Quantils (Spalte ``energy_q<Q>_kwh``) deckt.
-   Die Auslegungsleistung ist das Maximum über die Jahre; ist ein Jahr unzulässig
-   (Segmentbedarf größer als die Kapazität, oder Defizit trotz voller Nachtladung),
-   ist die Kombination "nicht machbar".
+   Die Auslegungsleistung ist die des Auslegungsjahres 2010 (meiste Eistage 1991-2025);
+   ist es unzulässig (Segmentbedarf größer als die Kapazität, oder Defizit trotz voller
+   Nachtladung), ist die Kombination "nicht machbar". 1996 (kältestes) und 2022 (wärmstes
+   Jahr) dienen nur dem Vergleich, der die Wahl von 2010 begründet (Tabelle d).
 2. Die Auslegungsleistung wird mit ``evaluate_design`` gegen die unabhängigen
-   Evaluationssamples jedes Jahres geprüft: An wie vielen Tagen pro Jahr entsteht ein
-   Defizit, wenn der reale Bedarf zufällig ist? Berichtet wird das schlechteste Jahr.
+   Evaluationssamples des Auslegungsjahres geprüft: An wie vielen Tagen pro Jahr entsteht
+   ein Defizit, wenn der reale Bedarf zufällig ist?
 
 q100 ist das empirische Maximum der Designsamples (das 100-%-Quantil der
-Gamma-Verteilung ist unendlich) und hängt daher von der Anzahl der Samples ab.
+Lognormalverteilung ist unendlich) und hängt daher von der Anzahl der Samples ab.
 
 Die Zwischenladung (Hamburger Referenz) hat feste Leistung (Standard 150 kW) und kommt
 zusätzlich zur Nachtladung hinzu, je Bus und ohne Depotspitze.
 
-Ergebnis: ``dataset/results.csv`` (eine Zeile je Kombination) und drei Tabellen auf der
+Ergebnis: ``dataset/results.csv`` (eine Zeile je Kombination) und vier Tabellen auf der
 Konsole.
 
 Beispiel::
 
     uv run --no-active --all-packages python main.py
-    uv run --no-active --all-packages python main.py --capacities 780 --night-hours 8
+    uv run --no-active --all-packages python main.py --capacities 777 --night-hours 8
 """
 
 import argparse
@@ -44,7 +45,12 @@ DATASET_DIR = pathlib.Path(__file__).resolve().parents[2] / "dataset"
 RESULTS_PATH = DATASET_DIR / "results.csv"
 
 REFERENCE_YEARS = [1996, 2010, 2022]
-CAPACITIES_KWH = [350.0, 500.0, 600.0, 780.0]
+DESIGN_YEAR = 2010  # Auslegung und Auswertung; die übrigen Jahre nur zum Vergleich
+# Installierte Batteriekapazitäten realer Gelenkbusse (Herstellerangaben, abgerufen 22.12.2026):
+# 534 kWh MAN Lion's City 18 E (6 Packs), 588 kWh Mercedes-Benz eCitaro G NMC3 (6 Packs),
+# 712 kWh MAN Lion's City 18 E (8 Packs), 777 kWh eCitaro G NMC4 (7 Packs, Maximum).
+# Vereinfachung: gerechnet wird mit der installierten, nicht der nutzbaren Kapazität.
+CAPACITIES_KWH = [534.0, 588.0, 712.0, 777.0]
 NIGHT_HOURS = [4, 8, 12, 16]
 INTERMEDIATE_COUNTS = [0, 1, 2]
 INTERMEDIATE_HOURS = [0.5, 1.0, 2.0]
@@ -76,8 +82,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--quantiles", type=int, nargs="+", default=QUANTILES, help="in percent, 100 = maximum"
     )
     parser.add_argument("--years", type=int, nargs="+", default=REFERENCE_YEARS)
+    parser.add_argument(
+        "--design-year", type=int, default=DESIGN_YEAR, help="must be one of --years"
+    )
     parser.add_argument("--n-years", type=int, default=N_SYNTHETIC_YEARS)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.design_year not in args.years:
+        parser.error(f"--design-year {args.design_year} is not in --years")
+    return args
 
 
 def load_demand(years: list[int], quantiles: list[int]) -> tuple[dict, dict]:
@@ -113,29 +125,27 @@ def intermediate_variants(args) -> list[tuple[int, float]]:
 
 
 def run_combination(
-    params: DepotParams, quantile: int, demand_by_year, eval_samples_by_year, n_years
+    params: DepotParams, quantile: int, demand_by_year, eval_samples_by_year, design_year, n_years
 ) -> dict:
-    """Eine Ergebniszeile: Leistung je Jahr, Auslegungsleistung, Auswertung (schlechtestes Jahr)."""
+    """Eine Ergebniszeile: Leistung je Jahr; Auslegung und Auswertung für ``design_year``."""
     years = list(demand_by_year)
     results = {}
     for year in years:
         demand_kwh = demand_by_year[year][f"energy_q{quantile}_kwh"].to_numpy()
         results[year] = optimize_night_power(demand_kwh, params)
-    powers = np.array([results[year].power_kw for year in years])
-    feasible = all(results[year].feasible for year in years)
+    design = results[design_year]
 
     row = {f"power_kw_{year}": results[year].power_kw for year in years}
-    row["feasible"] = feasible
-    row["n_infeasible_days"] = max(len(results[year].infeasible_days) for year in years)
-    row["design_power_kw"] = float(np.max(powers)) if feasible else float("nan")
-    row["design_year"] = years[int(np.argmax(powers))] if feasible else None
-    if feasible:
-        evaluations = [
-            evaluate_design(row["design_power_kw"], params, eval_samples_by_year[year], n_years)
-            for year in years
-        ]
+    row["feasible"] = design.feasible
+    row["n_infeasible_days"] = len(design.infeasible_days)
+    row["design_power_kw"] = design.power_kw
+    row["design_year"] = design_year
+    if design.feasible:
+        evaluation = evaluate_design(
+            design.power_kw, params, eval_samples_by_year[design_year], n_years
+        )
         for column in EVALUATION_COLUMNS:
-            row[column] = max(evaluation[column] for evaluation in evaluations)
+            row[column] = evaluation[column]
     return row
 
 
@@ -158,7 +168,12 @@ def run_scenarios(args) -> pd.DataFrame:
                     }
                     row.update(
                         run_combination(
-                            params, quantile, demand_by_year, eval_samples_by_year, args.n_years
+                            params,
+                            quantile,
+                            demand_by_year,
+                            eval_samples_by_year,
+                            args.design_year,
+                            args.n_years,
                         )
                     )
                     rows.append(row)
@@ -193,21 +208,21 @@ def print_table(title: str, selection: pd.DataFrame, row_label, column_label, ce
     print(pd.DataFrame(table).T.to_string())
 
 
-def print_tables(results: pd.DataFrame, night_hours: float) -> None:
-    """Die drei Konsolentabellen für ``night_hours`` Nachtladung."""
+def print_tables(results: pd.DataFrame, night_hours: float, years: list[int]) -> None:
+    """Die vier Konsolentabellen für ``night_hours`` Nachtladung."""
     night = results[results["night_hours"] == night_hours]
     reference = night[night["quantile"] == TABLE_QUANTILE]
     print_table(
-        f"(a) Auslegungsleistung [kW] (Maximum über die Jahre, Jahr in Klammern), "
+        f"(a) Auslegungsleistung [kW], Auslegungsjahr {int(results['design_year'].iloc[0])}, "
         f"{night_hours:g} h Nacht, q{TABLE_QUANTILE}",
         reference,
         capacity_label,
         variant_label,
-        lambda row: f"{row['design_power_kw']:.1f} ({int(row['design_year'])})",
+        lambda row: f"{row['design_power_kw']:.1f}",
     )
     print_table(
         f"(b) Wert der Sicherheitszuschläge, {night_hours:g} h Nacht: Auslegungsleistung [kW] / "
-        "mittlere Defizittage je Jahr (schlechtestes Jahr)",
+        "mittlere Defizittage je Jahr",
         night,
         lambda row: f"{capacity_label(row)}, {variant_label(row)}",
         lambda row: f"q{int(row['quantile'])}",
@@ -224,6 +239,18 @@ def print_tables(results: pd.DataFrame, night_hours: float) -> None:
             f"{row['mean_unserved_kwh']:.1f}"
         ),
     )
+    print(
+        f"\n(d) Vergleich der Referenzjahre: kleinste Nachtleistung [kW], {night_hours:g} h Nacht, "
+        f"q{TABLE_QUANTILE}"
+    )
+    year_table = {
+        f"{capacity_label(row)}, {variant_label(row)}": {
+            year: NOT_FEASIBLE if np.isnan(row[f"power_kw_{year}"]) else f"{row[f'power_kw_{year}']:.1f}"
+            for year in years
+        }
+        for _, row in reference.iterrows()
+    }
+    print(pd.DataFrame(year_table).T.to_string())
 
 
 def main(argv=None) -> pd.DataFrame:
@@ -236,7 +263,7 @@ def main(argv=None) -> pd.DataFrame:
     night_hours = args.night_hours[0]
     if TABLE_NIGHT_HOURS in args.night_hours:
         night_hours = TABLE_NIGHT_HOURS
-    print_tables(results, night_hours)
+    print_tables(results, night_hours, args.years)
     print(f"\nRuntime: {time.time() - start_time:.0f} s")
     return results
 
