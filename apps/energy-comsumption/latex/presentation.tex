@@ -7,7 +7,6 @@
 \usepackage{subfiles}
 \usepackage{amsmath}
 \usepackage{amssymb}
-\usepackage{dsfont}
 \usepackage{algorithm}
 \usepackage[T1]{fontenc}
 \usepackage[ngerman]{babel}
@@ -84,19 +83,21 @@
 
     \item Problem: Voraussage über den Mittelwert birgt asymmetrisches Risiko
 
-    \item Vorhersage unter dem tatsächlichen Energieverbrauch $\implies$ Bus wird auf Basis der Vorhersage geladen $\implies$ kann evtl. seine Fahrt nicht beenden
-
     \item Ansatz: Quantilniveau \alpha
-
-    \item todo: Variablen definieren
   \end{itemize}
+
 \begin{equation}
-\hat{q}_{\alpha}(x) := \inf\left\{e \in \mathds{R}_{\ge 0} : \hat{F}_{E\mid X=x}(e) \geq \alpha\right\}
+\hat{q}_{\alpha}(x) := \inf\left\{e \in \mathbb{R}_{\ge 0} : \hat{F}_{E\mid X=x}(e) \geq \alpha\right\}
 \label{eq:energy_prediction}
 \end{equation}
+\begin{center}
+  $E$ Energieverbrauch pro Fahrt \\
+  $X$ Fahrtbedingungen wie Temperatur, Länge der Strecke, etc.\\
+  $\hat{F}_{E\mid X=x}(e)$ geschätzte Warscheinlichkeit, dass der Energieverbrauch bei gegebenen Merkmalen $x$ höchstens den Wert $e$ beträgt \\
+\end{center}
 \end{frame}
 
-\begin{frame}{Was prognostizieren die beiden Modelle?}
+\begin{frame}{Wie schätzt man ein Quantil?}
   \centering
   {\small Lognormalverteilung (Beispiel):}\quad
   {\scriptsize $\displaystyle
@@ -175,11 +176,10 @@
       \small
       Die Quantilprognose wird so gewählt, dass der mittlere Loss
       möglichst klein ist. Nicht nur die Trefferquote, sondern auch
-      die Größe und Richtung der Fehler zählen.
+      die Grösse und Richtung der Fehler zählen.
   \end{columns}
   \vspace{2mm}
   \centering
-  {\scriptsize Horizontalachse: tatsächlicher minus prognostizierter Verbrauch.}
 \end{frame}
 
 \begin{frame}{Chronologischer Holdout und zeitliche Folds}
@@ -230,7 +230,7 @@
 \end{frame}
 
 
-\section{Vergleich der 95\,\%-Quantilprognosen}
+\section{Vergleich der 95\%-Quantilprognosen}
 \begin{frame}{Vergleich der 95\,\%-Quantilprognosen}
 \begin{figure}[tbp]
 	\centering
@@ -240,12 +240,6 @@
 ]{figures/quantile-model-comparison.pdf}
 	\label{fig:quantile-model-comparison}
 \end{figure}
-  \begin{itemize}
-    \item Links: Pinball-Loss (niedriger ist besser), rechts: die beobachtete Überdeckung
-
-    \item Gestrichelte Linie markiert das Sollniveau von 95\,\%. Fehlerbalken zeigen 95\,\%-Perzentilintervalle aus einem nach Kalendertagen gruppierten Bootstrap
-  \end{itemize}
-
 \end{frame}
 
 \section{Permutationswichtigkeit der Merkmale}
@@ -258,11 +252,6 @@
 	]{figures/permutation-importance.pdf}
 	\label{fig:permutation-importance}
 \end{figure}
-  \begin{itemize}
-    \item Mittlere Änderung des Pinball-Losses über zehn Permutationen je Merkmal
-
-    \item Positive Werte bedeuten einen höheren Test-Loss nach der Permutation.
-  \end{itemize}
 \end{frame}
 
 \section{Vom Fahrtbedarf zum Tagesbedarf}
